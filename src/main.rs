@@ -1,5 +1,6 @@
 mod add;
 mod git;
+mod ls;
 mod paths;
 mod progress;
 mod project;
@@ -9,6 +10,7 @@ mod settings;
 mod state;
 mod status;
 mod sync;
+mod table;
 mod tools;
 mod ui;
 
@@ -105,6 +107,13 @@ enum Command {
         #[arg(long, value_enum)]
         icons: Option<IconStyle>,
     },
+    /// List the registered tools and how each one syncs
+    #[command(visible_alias = "list")]
+    Ls {
+        /// Override project icons for this run
+        #[arg(long, value_enum)]
+        icons: Option<IconStyle>,
+    },
     /// Show which tools have commits on remote main since their newest tag
     Releases {
         /// Override project icons for this run
@@ -163,6 +172,10 @@ fn main() -> Result<()> {
             let icons = settings::icon_style(&paths.settings_file(), icons)?;
             status::run(&paths, offline, icons)
         }
+        Command::Ls { icons } => {
+            let icons = settings::icon_style(&paths.settings_file(), icons)?;
+            ls::run(&paths, icons)
+        }
         Command::Releases { icons } => {
             let icons = settings::icon_style(&paths.settings_file(), icons)?;
             if !releases::run(&paths, icons)? {
@@ -174,23 +187,24 @@ fn main() -> Result<()> {
             if path {
                 println!("{}", paths.tools_file().display());
             } else {
-                let exists = |p: &std::path::Path| {
-                    if p.exists() { "" } else { " (not created yet)" }
-                };
-                let rows = [
+                let mut rows = table::new(["What", "Path", ""]);
+                for (label, p) in [
                     ("Tool list", paths.tools_file().clone()),
                     ("Settings", paths.settings_file()),
                     ("State", paths.state_file()),
                     ("Logs", paths.logs_dir()),
-                ];
-                for (label, p) in rows {
-                    println!(
-                        "{}  {}{}",
-                        ui::bold(format!("{label:<9}")),
-                        p.display(),
-                        ui::dim(exists(&p))
+                ] {
+                    let note = if p.exists() { "" } else { "not created yet" };
+                    table::row(
+                        &mut rows,
+                        [
+                            ui::bold(label).to_string(),
+                            p.display().to_string(),
+                            ui::dim(note).to_string(),
+                        ],
                     );
                 }
+                println!("{rows}");
                 if paths::home_override().is_some() {
                     println!("{}", ui::dim("Set by TUP_HOME or TOOLSYNC_HOME."));
                 }

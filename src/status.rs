@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::IsTerminal;
 use std::thread;
 
 use anyhow::Result;
-use console::{Alignment, measure_text_width, pad_str};
 
 use crate::git;
 use crate::paths::Paths;
@@ -11,6 +9,7 @@ use crate::progress::Board;
 use crate::project::IconStyle;
 use crate::state::{ErrorKind, State, ToolError, ToolState, ago, now};
 use crate::sync::{acquire_lock, short, skip_reason};
+use crate::table;
 use crate::tools::{Tool, ToolList};
 use crate::ui;
 
@@ -38,11 +37,9 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
     let now = now();
     let mut unreachable = BTreeMap::new();
     let mut local_skips = BTreeMap::new();
-    let mut live = false;
     if !offline && !list.tools.is_empty() {
         let (board, rows) = Board::new(&list.tools, icons);
-        live = board.is_live();
-        if live {
+        if board.is_live() {
             board.println(&ui::dim(format!("Checking {} tool(s)", list.tools.len())).to_string());
         }
         let state_ref = &state;
@@ -57,11 +54,7 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
                         let mut st = state_ref.tools.get(name).cloned().unwrap_or_default();
                         let local_skip = read_local_checkout(tool, &mut st);
                         let missed = apply(&mut st, check_remote(tool), now);
-                        let (label, tone) = describe(Some(tool), &st, local_skip.as_deref());
-                        row.done(
-                            tone.mark(),
-                            format!("{} {}", tone.paint(label), ui::dim(shas(&st))),
-                        );
+                        row.finish();
                         (name.clone(), st, missed, local_skip)
                     })
                 })
@@ -105,35 +98,25 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
     }
 
     let empty = ToolState::default();
-    let mut rows = vec![[
-        "TOOL".to_string(),
-        "MAIN".into(),
-        "LOCAL".into(),
-        "INSTALLED".into(),
-        "CHECKED".into(),
-        "STATUS".into(),
-    ]];
-    let mut tones = vec![Tone::Good];
+    let mut table = table::new(["Tool", "Main", "Local", "Installed", "Checked", "Status"]);
     let mut details = Vec::new();
-    let table_icons = !live && std::io::stdout().is_terminal();
+    let mut pending = false;
     for name in names {
         let tool = list.tools.get(name);
         let st = state.tools.get(name).unwrap_or(&empty);
-        rows.push([
-            if table_icons {
-                icons.label(name, tool.and_then(|tool| tool.path.as_deref()))
-            } else {
-                name.clone()
-            },
-            sha(&st.remote_main),
-            sha(&st.checkout),
-            sha(&st.installed),
-            ago(st.remote_checked_at, now),
-            String::new(),
-        ]);
         let (label, tone) = describe(tool, st, local_skips.get(name).map(String::as_str));
-        rows.last_mut().expect("just pushed")[5] = label;
-        tones.push(tone);
+        pending |= matches!(tone, Tone::Warn);
+        table::row(
+            &mut table,
+            [
+                table::tool(icons, name, tool.and_then(|tool| tool.path.as_deref())),
+                sha(&st.remote_main),
+                sha(&st.checkout),
+                sha(&st.installed),
+                ui::dim(ago(st.remote_checked_at, now)).to_string(),
+                tone.paint(label),
+            ],
+        );
         if tool.is_none() {
             details.push(format!(
                 "{}: no longer in the tool list; run {} to forget it",
@@ -156,47 +139,7 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
             ));
         }
     }
-
-    if live {
-        // The board already showed one finished row per tool.
-        if !details.is_empty() {
-            println!();
-        }
-        for d in &details {
-            println!("{d}");
-        }
-        if tones.iter().any(|t| matches!(t, Tone::Warn)) {
-            println!("Run {} to pull and install.", ui::cmd("tup"));
-        }
-        return Ok(());
-    }
-
-    let mut widths = [0; 6];
-    for row in &rows {
-        for (w, cell) in widths.iter_mut().zip(row) {
-            *w = (*w).max(measure_text_width(cell));
-        }
-    }
-    for (r, (row, tone)) in rows.iter().zip(&tones).enumerate() {
-        let mut line = String::new();
-        for (i, (cell, w)) in row.iter().zip(widths).enumerate() {
-            // Pad the plain text first so color codes don't break alignment.
-            let padded = if i == row.len() - 1 {
-                cell.clone()
-            } else {
-                format!("{}  ", pad_str(cell, w, Alignment::Left, None))
-            };
-            let styled = match (r, i) {
-                (0, _) => ui::bold(padded).to_string(),
-                (_, 0) => ui::name(padded).to_string(),
-                (_, 4) => ui::dim(padded).to_string(),
-                (_, 5) => tone.paint(padded),
-                _ => padded,
-            };
-            line.push_str(&styled);
-        }
-        println!("{line}");
-    }
+    println!("{table}");
 
     if !details.is_empty() {
         println!();
@@ -206,9 +149,11 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
     }
     println!();
     let footer = if offline {
-        "CHECKED is when remote main was last read; run `tup status` for a live result."
+        "Checked is when remote main was last read; run `tup status` for a live result."
+    } else if pending {
+        "Checked is when remote main was last read; run `tup` to pull and install."
     } else {
-        "CHECKED is when remote main was last read; run `tup` to pull and install."
+        "Checked is when remote main was last read."
     };
     println!("{}", ui::dim(footer));
     Ok(())
@@ -270,16 +215,6 @@ fn apply(st: &mut ToolState, result: Result<String, String>, now: u64) -> Option
     }
 }
 
-/// Short SHA context for a finished live row.
-fn shas(st: &ToolState) -> String {
-    match (&st.checkout, &st.remote_main) {
-        (Some(c), Some(m)) if c != m => format!("{} → {}", short(c), short(m)),
-        (Some(c), _) => short(c).to_string(),
-        (None, Some(m)) => format!("main {}", short(m)),
-        (None, None) => String::new(),
-    }
-}
-
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text)
 }
@@ -296,14 +231,6 @@ enum Tone {
 }
 
 impl Tone {
-    fn mark(self) -> String {
-        match self {
-            Tone::Good => ui::good("✔").to_string(),
-            Tone::Warn => ui::warn("●").to_string(),
-            Tone::Bad => ui::bad("✖").to_string(),
-        }
-    }
-
     fn paint(self, text: String) -> String {
         match self {
             Tone::Good => ui::good(text).to_string(),

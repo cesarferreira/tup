@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -13,6 +14,7 @@ use crate::paths::Paths;
 use crate::progress::{Board, Row};
 use crate::project::IconStyle;
 use crate::state::{ErrorKind, State, ToolError, ToolState, now};
+use crate::table;
 use crate::tools::{Tool, ToolList};
 use crate::ui;
 
@@ -60,6 +62,7 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
     let (tx, rx) = mpsc::channel();
     let mut failures: Vec<(String, ToolError)> = Vec::new();
     let mut summary = Summary::default();
+    let mut rows = BTreeMap::new();
     thread::scope(|scope| -> Result<()> {
         for _ in 0..jobs {
             let tx = tx.clone();
@@ -74,35 +77,22 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
                     let mut change = CheckoutChange::Unchanged;
                     let result =
                         sync_tool(paths, &name, &tool, &mut entry, &row, install, &mut change);
-                    match &result {
-                        Ok(outcome) => outcome.show(&row, change),
-                        Err(err) => {
-                            let summary = err.summary();
-                            let error = if row.is_live() && err.kind == ErrorKind::Sync {
-                                let message = console::strip_ansi_codes(&err.message);
-                                ui::err_bad(format!("{summary}: {}", sync_error_reason(&message)))
-                            } else {
-                                ui::err_bad(summary.to_string())
-                            };
-                            let outcome = if change == CheckoutChange::Unchanged {
-                                error.to_string()
-                            } else {
-                                format!("{} · {error}", change.label())
-                            };
-                            row.failure(&outcome, &err.message);
-                        }
-                    }
+                    row.finish();
+                    let cells = [
+                        table::tool(icons, &name, tool.path.as_deref()),
+                        match &result {
+                            Ok(outcome) => outcome.describe(change),
+                            Err(err) => describe_error(err, change),
+                        },
+                        ui::dim(entry.checkout.as_deref().map_or("—", short)).to_string(),
+                        ui::dim(row.elapsed()).to_string(),
+                    ];
                     entry.skipped = match &result {
                         Ok(Outcome::Skipped(reason)) => Some(reason.clone()),
                         _ => None,
                     };
-                    if let Err(err) = &result
-                        && !row.is_live()
-                    {
-                        print_install_tail(paths, &name, err);
-                    }
                     entry.error = result.as_ref().err().cloned();
-                    if tx.send((name, entry, change, result)).is_err() {
+                    if tx.send((name, entry, change, result, cells)).is_err() {
                         break;
                     }
                 }
@@ -111,10 +101,11 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
         drop(tx);
 
         // Only this thread touches the state file.
-        for (name, entry, change, result) in rx {
+        for (name, entry, change, result, cells) in rx {
             state.tools.insert(name.clone(), entry);
             state.save(paths)?;
             summary.record(change, &result);
+            rows.insert(name.clone(), cells);
             if let Err(err) = result {
                 failures.push((name, err));
             }
@@ -122,9 +113,12 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
         Ok(())
     })?;
 
-    if board.is_live() {
-        print_failures(&board, paths, &mut failures);
+    let mut table = table::new(["Tool", "Result", "Commit", "Time"]);
+    for cells in rows.into_values() {
+        table::row(&mut table, cells);
     }
+    println!("{table}");
+    print_failures(paths, &mut failures);
     eprintln!("\n{}", summary.render());
     Ok(failures.is_empty())
 }
@@ -154,7 +148,24 @@ fn sync_error_reason(message: &str) -> &str {
         .unwrap_or(first)
 }
 
-fn print_failures(board: &Board, paths: &Paths, failures: &mut [(String, ToolError)]) {
+/// The result cell for a failed tool. A sync error adds its reason; the full
+/// message follows the table.
+fn describe_error(err: &ToolError, change: CheckoutChange) -> String {
+    let summary = err.summary();
+    let error = if err.kind == ErrorKind::Sync {
+        let message = console::strip_ansi_codes(&err.message);
+        ui::bad(format!("{summary}: {}", sync_error_reason(&message)))
+    } else {
+        ui::bad(summary.to_string())
+    };
+    if change == CheckoutChange::Unchanged {
+        error.to_string()
+    } else {
+        format!("{} · {error}", ui::good(change.label()))
+    }
+}
+
+fn print_failures(paths: &Paths, failures: &mut [(String, ToolError)]) {
     if failures.is_empty() {
         return;
     }
@@ -163,7 +174,7 @@ fn print_failures(board: &Board, paths: &Paths, failures: &mut [(String, ToolErr
     for (name, err) in failures.iter() {
         eprintln!(
             "{} {} {}",
-            ui::err_name(format!("{name:<w$}", w = board.width())),
+            ui::err_name(name),
             ui::err_bad(format!("{}:", err.summary())),
             ui::err_dim(&err.message)
         );
@@ -203,7 +214,7 @@ impl Summary {
             CheckoutChange::Unchanged => {}
         }
         match result {
-            Ok(Outcome::Installed(_)) => self.installed += 1,
+            Ok(Outcome::Installed) => self.installed += 1,
             Ok(Outcome::Skipped(_)) => self.skipped += 1,
             Ok(_) if change == CheckoutChange::Unchanged => self.up_to_date += 1,
             Err(err) if err.kind == ErrorKind::Install => self.install_failed += 1,
@@ -296,43 +307,31 @@ fn commits(count: usize) -> String {
 enum Outcome {
     /// The repo is on another branch or has local changes; nothing was touched.
     Skipped(String),
-    PullOnly(String),
+    PullOnly,
     /// The checkout is current and `--pull` deferred a pending install.
-    InstallSkipped(String),
-    UpToDate(String),
-    Installed(String),
+    InstallSkipped,
+    UpToDate,
+    Installed,
 }
 
 impl Outcome {
-    fn show(&self, row: &Row, change: CheckoutChange) {
-        let (head, install) = match self {
-            Self::Skipped(reason) => return row.skipped(reason),
-            Self::PullOnly(head) => (head, " · pull only"),
-            Self::InstallSkipped(head) => (head, " · install skipped"),
-            Self::UpToDate(head) => (head, ""),
-            Self::Installed(head) => (head, " · installed"),
+    /// The result cell: what happened to the checkout, then to the install.
+    fn describe(&self, change: CheckoutChange) -> String {
+        let install = match self {
+            Self::Skipped(reason) => return ui::warn(format!("skipped: {reason}")).to_string(),
+            Self::PullOnly => " · pull only",
+            Self::InstallSkipped => " · install skipped",
+            Self::UpToDate => "",
+            Self::Installed if change == CheckoutChange::Unchanged => {
+                return ui::good("installed existing checkout").to_string();
+            }
+            Self::Installed => " · installed",
         };
-        let sha = ui::dim(format!("({})", short(head)));
         let label = change.label();
-        match change {
-            CheckoutChange::Unchanged if matches!(self, Self::Installed(_)) => row.success(
-                ui::good("✔"),
-                &format!("{} {sha}", ui::good("installed existing checkout")),
-            ),
-            CheckoutChange::Unchanged => {
-                row.success(ui::dim("·"), &format!("{}{install} {sha}", ui::dim(label)));
-            }
-            _ => {
-                let mark = if change == CheckoutChange::Changed {
-                    "↔"
-                } else {
-                    "↑"
-                };
-                row.success(
-                    ui::good(mark),
-                    &format!("{}{install} {sha}", ui::good(label)),
-                );
-            }
+        if change == CheckoutChange::Unchanged {
+            ui::dim(format!("{label}{install}")).to_string()
+        } else {
+            ui::good(format!("{label}{install}")).to_string()
         }
     }
 }
@@ -445,13 +444,13 @@ fn sync_tool(
     entry.checkout = Some(head.clone());
 
     let Some(install_cmd) = tool.install.as_deref() else {
-        return Ok(Outcome::PullOnly(head));
+        return Ok(Outcome::PullOnly);
     };
     if entry.installed.as_deref() == Some(head.as_str()) {
-        return Ok(Outcome::UpToDate(head));
+        return Ok(Outcome::UpToDate);
     }
     if !install_allowed {
-        return Ok(Outcome::InstallSkipped(head));
+        return Ok(Outcome::InstallSkipped);
     }
 
     row.stage(format!(
@@ -463,7 +462,7 @@ fn sync_tool(
         .map_err(|e| ToolError::new(ErrorKind::Install, format!("{e:#}")))?;
     entry.installed = Some(head.clone());
     entry.installed_at = Some(now());
-    Ok(Outcome::Installed(head))
+    Ok(Outcome::Installed)
 }
 
 /// Sync only touches a repo that is on `main` with no uncommitted changes.

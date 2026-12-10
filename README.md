@@ -41,19 +41,40 @@ tup
 ```
 
 ```text
-Syncing 5 tool(s), 5 at a time
-✖ 🦀 broken-cli    1.1s  pulled +1 commit · install failed; will retry
-✔ 🐹 markers       0.4s  installed existing checkout (a852d2d)
-● 🦀 space         0.2s  skipped: on branch feature-x
-↑ 🦀 stax          1.5s  pulled +4 commits · installed (bc5a317)
-· 📁 notes         0.0s  up to date · pull only (aed9b83)
+╭───────────────┬───────────────────────────────────────────────┬─────────┬──────╮
+│ Tool          │ Result                                        │ Commit  │ Time │
+╞═══════════════╪═══════════════════════════════════════════════╪═════════╪══════╡
+│ 🦀 broken-cli │ pulled +1 commit · install failed; will retry │ 108f4e6 │ 1.1s │
+│ 🐹 markers    │ installed existing checkout                   │ a852d2d │ 0.4s │
+│ 📁 notes      │ up to date · pull only                        │ aed9b83 │ 0.0s │
+│ 🦀 space      │ skipped: on branch feature-x                  │ 3bcea45 │ 0.2s │
+│ 🦀 stax       │ pulled +4 commits · installed                 │ bc5a317 │ 1.5s │
+╰───────────────┴───────────────────────────────────────────────┴─────────┴──────╯
+
+broken-cli install failed; will retry: install command exited with code 2; log: ~/.local/share/tup/logs/broken-cli-install.log
 
 2 pulled (5 commits) · 2 installed · 1 up to date · 1 skipped · 1 install failed
 ```
 
-All tools sync in parallel. Each row shows what the tool is doing, including the latest line of install output. The final rows show which checkouts moved, how many commits they gained, and any install result. The totals count pulls and installs separately, so a tool can appear in both. A pipe or timer gets plain output with the same results and totals.
+All tools sync in parallel. While they run, each tool gets a spinner row showing what it is doing, including the latest line of install output. When they finish, the rows give way to a table of which checkouts moved, how many commits they gained, and any install result. Failures are explained under the table. The totals count pulls and installs separately, so a tool can appear in both. A pipe or timer gets the same table without colors or icons.
 
-Interactive `sync` and `status` show project icons based on files in each registered checkout. For example, `Cargo.toml` gets 🦀, `go.mod` gets 🐹, `pyproject.toml` gets 🐍, and `tsconfig.json` gets 🔷. A repo with no recognized files gets 📁. Use `--icons nerd` with a current Nerd Font or `--icons none` for text-only names on a single run.
+In a terminal, every table shows project icons based on files in each registered checkout. For example, `Cargo.toml` gets 🦀, `go.mod` gets 🐹, `pyproject.toml` gets 🐍, and `tsconfig.json` gets 🔷. A repo with no recognized files gets 📁. Use `--icons nerd` with a current Nerd Font or `--icons none` for text-only names on a single run.
+
+List what's registered on this machine:
+
+```bash
+tup ls
+```
+
+```text
+╭────────────┬──────────────────┬──────────────────┬──────────────────────╮
+│ Tool       │ Path             │ Pull             │ Install              │
+╞════════════╪══════════════════╪══════════════════╪══════════════════════╡
+│ 🦀 my-tool │ ~/code/my-tool   │ git fast-forward │ make install-release │
+│ 📁 notes   │ ~/notes          │ stax rs          │ pull only            │
+╰────────────┴──────────────────┴──────────────────┴──────────────────────╯
+2 tool(s) in ~/.config/tup/tools.toml
+```
 
 Stop tracking a tool:
 
@@ -76,6 +97,7 @@ tup --feature icons on  # show project icons on future runs
 tup status             # check every remote in parallel, then show each tool's state
 tup status --offline   # last known state, no network
 tup releases           # which tools have commits since their newest tag
+tup ls                 # list registered tools and how each one syncs (also `tup list`)
 tup config             # where the tool list and data live
 tup config --path      # only the tool list path
 ```
@@ -112,7 +134,7 @@ pull = "stax rs"                   # absent = built-in git fast-forward
 | Settings | `~/.config/tup/settings.toml` (or `$XDG_CONFIG_HOME/tup/`) |
 | State, logs | `~/.local/share/tup/` (or `$XDG_DATA_HOME/tup/`) |
 
-Project icons are on by default. To hide them for both `sync` and `status`, run `tup --feature icons off` or set `icons = false` in `settings.toml`. An explicit `--icons` flag takes precedence for that run.
+Project icons are on by default. To hide them in every table, run `tup --feature icons off` or set `icons = false` in `settings.toml`. An explicit `--icons` flag takes precedence for that run.
 
 On first run, `tup` moves existing tool lists, settings, state, and logs from the old `toolsync` directories, including `~/Library/Application Support/toolsync/` on macOS. It keeps any files already present at the new locations. The old `TOOLSYNC_HOME` override still works when `TUP_HOME` is unset.
 
@@ -139,21 +161,16 @@ TUP_HOME=~/tup tup                  # keep everything, including tools.toml, in 
 `tup status` reads remote `main` for every tool at once, so you see what there is to pull without pulling it:
 
 ```text
-Checking 3 tool(s)
-✔ 🦀 alpha    0.4s  installed a852d2d
-● 🔷 beta     0.5s  behind main a852d2d → 136b13b
-✖ 🐍 gamma    0.3s  couldn't refresh; showing last known a852d2d
+╭──────────┬─────────┬─────────┬───────────┬──────────┬────────────────────────────╮
+│ Tool     │ Main    │ Local   │ Installed │ Checked  │ Status                     │
+╞══════════╪═════════╪═════════╪═══════════╪══════════╪════════════════════════════╡
+│ 🦀 alpha │ a852d2d │ a852d2d │ a852d2d   │ just now │ installed                  │
+│ 🔷 beta  │ 136b13b │ a852d2d │ a852d2d   │ just now │ behind main                │
+│ 🐍 gamma │ a91c2d1 │ a91c2d1 │ 71ef3b0   │ 4m ago   │ install failed; will retry │
+╰──────────┴─────────┴─────────┴───────────┴──────────┴────────────────────────────╯
 ```
 
-Piped output and `--offline` use a table. Here is the plain output from a pipe.
-
-```text
-TOOL       MAIN     LOCAL     INSTALLED  CHECKED  STATUS
-my-tool    a91c2d1  a91c2d1   71ef3b0    4m ago   install failed; will retry
-other-cli  4a92f37  4a92f37   —          4m ago   synced (pull only)
-```
-
-If a remote can't be reached, `MAIN` shows the last known value. `INSTALLED` is the last commit whose install command succeeded on this machine. It doesn't prove that the binary on `PATH` matches it.
+If a remote can't be reached, `Main` shows the last known value. `Installed` is the last commit whose install command succeeded on this machine. It doesn't prove that the binary on `PATH` matches it.
 
 Status shows the current checkout reason if a branch or tracked changes would cause a skip. A `last sync skipped` label gives the saved reason from the previous sync.
 
@@ -162,16 +179,21 @@ Status shows the current checkout reason if a branch or tracked changes would ca
 `tup releases` tells you which tools have commits on remote `main` that no tag covers yet, so you can spot the ones you forgot to release:
 
 ```text
-Checking 4 tool(s)
-✔ 🦀 alpha    0.3s  released v0.8.1
-● 🦀 beta     0.4s  3 commits since v0.2.5
-· 📁 notes    0.3s  no release tags
-✖ 🔷 gamma    0.2s  couldn't check
+╭──────────┬────────────┬───────────┬─────────────────╮
+│ Tool     │ Latest tag │ Since tag │ Status          │
+╞══════════╪════════════╪═══════════╪═════════════════╡
+│ 🦀 alpha │ v0.8.1     │ —         │ released        │
+│ 🦀 beta  │ v0.2.5     │ 3 commits │ unreleased      │
+│ 🔷 gamma │ —          │ —         │ couldn't check  │
+│ 📁 notes │ —          │ —         │ no release tags │
+╰──────────┴────────────┴───────────┴─────────────────╯
+
+gamma: couldn't reach git@github.com:you/gamma.git
 
 1 unreleased · 1 released · 1 without release tags · 1 couldn't check
 ```
 
-It reads remote `main` and the remote's tags with `git ls-remote`, picks the highest version tag (`v0.10.0` beats `v0.9.1`; `v1.0.0-rc.1` sorts below `v1.0.0`). Only tags that are a plain version count, so a repo whose tags are all like `nightly-2026` or `release/app/v1.4` shows `no release tags`, and counts the commits between them in your local repo. It never fetches or changes anything. If your local repo doesn't have remote `main` yet, run `tup` to pull it first. The command exits nonzero only when a tool couldn't be checked.
+It reads remote `main` and the remote's tags with `git ls-remote`, picks the highest version tag (`v0.10.0` beats `v0.9.1`; `v1.0.0-rc.1` sorts below `v1.0.0`), and counts the commits between them in your local repo. Only tags that are a plain version count, so a repo whose tags are all like `nightly-2026` or `release/app/v1.4` shows `no release tags`. It never fetches or changes anything. If your local repo doesn't have remote `main` yet, run `tup` to pull it first. The command exits nonzero only when a tool couldn't be checked.
 
 ## Custom pull and install commands
 

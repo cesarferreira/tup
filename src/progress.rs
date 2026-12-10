@@ -22,15 +22,11 @@ const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧
 pub struct Board {
     multi: MultiProgress,
     live: bool,
-    width: usize,
 }
 
-/// One tool's line on the board.
+/// One tool's line on the board while it works.
 pub struct Row {
     bar: ProgressBar,
-    name: String,
-    label: String,
-    live: bool,
     width: usize,
 }
 
@@ -41,17 +37,16 @@ impl Board {
         let labels: Vec<_> = tools
             .iter()
             .map(|(name, tool)| {
-                let label = if live {
+                if live {
                     icons.label(name, tool.path.as_deref())
                 } else {
                     name.clone()
-                };
-                (name, label)
+                }
             })
             .collect();
         let width = labels
             .iter()
-            .map(|(_, label)| measure_text_width(label))
+            .map(|label| measure_text_width(label))
             .max()
             .unwrap_or(0);
         let style =
@@ -64,33 +59,23 @@ impl Board {
 
         let rows = labels
             .into_iter()
-            .map(|(name, label)| {
+            .map(|label| {
                 let bar = multi.add(ProgressBar::new_spinner());
                 bar.set_style(style.clone());
                 let label = pad_str(&label, width, Alignment::Left, None).into_owned();
-                bar.set_prefix(label.clone());
+                bar.set_prefix(label);
                 bar.set_message(ui::dim("waiting").to_string());
                 if live {
                     bar.enable_steady_tick(TICK);
                 }
-                Row {
-                    bar,
-                    name: name.clone(),
-                    label,
-                    live,
-                    width,
-                }
+                Row { bar, width }
             })
             .collect();
-        (Self { multi, live, width }, rows)
+        (Self { multi, live }, rows)
     }
 
     pub fn is_live(&self) -> bool {
         self.live
-    }
-
-    pub fn width(&self) -> usize {
-        self.width
     }
 
     /// Print above the bars without tearing them.
@@ -104,10 +89,6 @@ impl Board {
 }
 
 impl Row {
-    pub fn is_live(&self) -> bool {
-        self.live
-    }
-
     /// Show what this tool is doing right now. The message is cut short of the
     /// terminal edge: a row that wraps makes the redraw lose count of its lines
     /// and leave stale rows behind.
@@ -129,63 +110,13 @@ impl Row {
         ));
     }
 
-    pub fn success(&self, mark: impl std::fmt::Display, outcome: &str) {
-        if self.live {
-            self.done(mark, outcome);
-        } else {
-            println!("{} {}", ui::name(&self.name), outcome);
-        }
+    /// Remove the row; the command prints its results in a table afterwards.
+    pub fn finish(&self) {
+        self.bar.finish_and_clear();
     }
 
-    pub fn skipped(&self, reason: &str) {
-        if self.live {
-            self.done(ui::warn("●"), ui::warn(format!("skipped: {reason}")));
-        } else {
-            println!("{} skipped: {reason}", ui::name(&self.name));
-        }
-    }
-
-    pub fn failure(&self, outcome: &str, message: &str) {
-        if self.live {
-            let msg = format!(
-                "{} {}  {}  {}",
-                ui::err_bad("✖"),
-                ui::err_name(&self.label),
-                ui::err_dim(elapsed(self.bar.elapsed())),
-                outcome
-            );
-            self.finish(msg);
-        } else {
-            eprintln!(
-                "{} {outcome}: {}",
-                ui::err_name(&self.name),
-                ui::err_dim(message)
-            );
-        }
-    }
-
-    /// Finish a live row with a custom mark. Non-terminal output is left to the caller.
-    pub fn done(&self, mark: impl std::fmt::Display, outcome: impl std::fmt::Display) {
-        if self.live {
-            let msg = format!(
-                "{} {}  {}  {}",
-                mark,
-                ui::name(&self.label),
-                ui::dim(elapsed(self.bar.elapsed())),
-                outcome
-            );
-            self.finish(msg);
-        } else {
-            self.bar.finish_and_clear();
-        }
-    }
-
-    fn finish(&self, msg: String) {
-        self.bar
-            .set_style(ProgressStyle::with_template("{msg}").expect("valid template"));
-        let width = term_width().saturating_sub(MARGIN);
-        self.bar
-            .finish_with_message(truncate_str(&msg, width, "...").into_owned());
+    pub fn elapsed(&self) -> String {
+        elapsed(self.bar.elapsed()).trim().to_string()
     }
 }
 

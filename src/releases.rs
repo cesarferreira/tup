@@ -9,6 +9,7 @@ use crate::git;
 use crate::paths::Paths;
 use crate::progress::Board;
 use crate::project::IconStyle;
+use crate::table;
 use crate::tools::{Tool, ToolList};
 use crate::ui;
 
@@ -42,20 +43,7 @@ pub fn run(paths: &Paths, icons: IconStyle) -> Result<bool> {
                 s.spawn(move || {
                     row.stage(ui::warn("checking tags").to_string());
                     let result = check(tool);
-                    match &result {
-                        Ok(Outcome::Released { tag }) => row.success(
-                            ui::good("✔"),
-                            &ui::good(format!("released {tag}")).to_string(),
-                        ),
-                        Ok(Outcome::Unreleased { tag, commits }) => row.success(
-                            ui::warn("●"),
-                            &ui::warn(format!("{} since {tag}", plural(*commits))).to_string(),
-                        ),
-                        Ok(Outcome::NoTags) => {
-                            row.success(ui::dim("·"), &ui::dim("no release tags").to_string())
-                        }
-                        Err(err) => row.failure("couldn't check", &format!("{err:#}")),
-                    }
+                    row.finish();
                     result
                 })
             })
@@ -68,23 +56,46 @@ pub fn run(paths: &Paths, icons: IconStyle) -> Result<bool> {
 
     let mut counts = [0; 4];
     let mut details = Vec::new();
-    for (name, result) in list.tools.keys().zip(&results) {
-        match result {
-            Ok(Outcome::Unreleased { .. }) => counts[0] += 1,
-            Ok(Outcome::Released { .. }) => counts[1] += 1,
-            Ok(Outcome::NoTags) => counts[2] += 1,
+    let mut table = table::new(["Tool", "Latest tag", "Since tag", "Status"]);
+    for ((name, tool), result) in list.tools.iter().zip(&results) {
+        let (tag, since, status) = match result {
+            Ok(Outcome::Unreleased { tag, commits }) => {
+                counts[0] += 1;
+                (
+                    tag.as_str(),
+                    ui::warn(plural(*commits)),
+                    ui::warn("unreleased"),
+                )
+            }
+            Ok(Outcome::Released { tag }) => {
+                counts[1] += 1;
+                (tag.as_str(), ui::dim("—".into()), ui::good("released"))
+            }
+            Ok(Outcome::NoTags) => {
+                counts[2] += 1;
+                ("—", ui::dim("—".into()), ui::dim("no release tags"))
+            }
             Err(err) => {
                 counts[3] += 1;
-                if board.is_live() {
-                    details.push(format!(
-                        "{}: {}",
-                        ui::name(name),
-                        ui::dim(format!("{err:#}"))
-                    ));
-                }
+                details.push(format!(
+                    "{}: {}",
+                    ui::name(name),
+                    ui::dim(format!("{err:#}"))
+                ));
+                ("—", ui::dim("—".into()), ui::bad("couldn't check"))
             }
-        }
+        };
+        table::row(
+            &mut table,
+            [
+                table::tool(icons, name, tool.path.as_deref()),
+                tag.to_string(),
+                since.to_string(),
+                status.to_string(),
+            ],
+        );
     }
+    println!("{table}");
     if !details.is_empty() {
         println!();
         for d in &details {

@@ -33,12 +33,34 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+/// Stdout then stderr, with each table row flattened to its cells joined by
+/// one space (`│ my-tool │ installed │` → `my-tool installed`) and border
+/// lines dropped, so assertions read like the row's text.
 fn text(out: &Output) -> String {
-    format!(
+    let all = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
-    )
+    );
+    let mut flat = String::new();
+    for line in all.lines() {
+        if line.starts_with(['╭', '╞', '╰']) {
+            continue;
+        }
+        if let Some(row) = line.strip_prefix('│') {
+            let cells: Vec<&str> = row
+                .trim_end_matches('│')
+                .split('│')
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .collect();
+            flat.push_str(&cells.join(" "));
+        } else {
+            flat.push_str(line);
+        }
+        flat.push('\n');
+    }
+    flat
 }
 
 fn short(sha: &str) -> &str {
@@ -385,7 +407,7 @@ fn failed_install_keeps_previous_sha_and_retries() {
     assert_eq!(w.installs(), 3);
     let line = w.status_line("my-tool");
     assert!(
-        line.contains(&format!("{}  {}", short(&v2), short(&v2))),
+        line.contains(&format!("{} {}", short(&v2), short(&v2))),
         "{line}"
     );
     assert!(line.ends_with("installed"), "{line}");
@@ -1020,11 +1042,69 @@ fn releases_reports_commits_since_the_newest_tag() {
             .find(|l| l.starts_with(&format!("{tool} ")))
             .unwrap_or_else(|| panic!("no row for {tool}:\n{out}"))
     };
-    assert_eq!(line("released"), "released released v0.10.0");
-    assert_eq!(line("pending"), "pending 2 commits since v0.9.0");
-    assert_eq!(line("untagged"), "untagged no release tags");
+    assert_eq!(line("released"), "released v0.10.0 — released");
+    assert_eq!(line("pending"), "pending v0.9.0 2 commits unreleased");
+    assert_eq!(line("untagged"), "untagged — — no release tags");
     assert!(
         out.contains("1 unreleased · 1 released · 1 without release tags"),
         "{out}"
+    );
+}
+
+#[test]
+fn ls_lists_tools_and_how_they_sync() {
+    let w = World::new();
+    let out = w.ok(w.tmp.path(), &["ls"]);
+    assert!(out.contains("No tools registered"), "{out}");
+
+    let dev = w.tool_repo("my-tool");
+    let other = w.tool_repo("other-cli");
+    w.ok(&dev, &["add", "--install", "--pull", "stax rs"]);
+    w.ok(&other, &["add", "--pull-only"]);
+
+    let out = w.ok(w.tmp.path(), &["ls"]);
+    let row = |tool: &str| {
+        out.lines()
+            .find(|l| l.starts_with(&format!("{tool} ")))
+            .unwrap_or_else(|| panic!("no row for {tool}:\n{out}"))
+            .to_string()
+    };
+    assert_eq!(
+        row("my-tool"),
+        format!("my-tool {} stax rs make install-release", dev.display())
+    );
+    assert_eq!(
+        row("other-cli"),
+        format!("other-cli {} git fast-forward pull only", other.display())
+    );
+    assert!(out.contains("2 tool(s) in"), "{out}");
+    assert_eq!(w.ok(w.tmp.path(), &["list"]), out);
+}
+
+#[test]
+fn every_command_prints_a_bordered_table() {
+    let w = World::new();
+    let dev = w.tool_repo("my-tool");
+    let added = w.run(&dev, &["add", "--install"]);
+    w.sync();
+    for (cwd, args) in [
+        (w.tmp.path(), &["sync"][..]),
+        (w.tmp.path(), &["status"][..]),
+        (w.tmp.path(), &["status", "--offline"][..]),
+        (w.tmp.path(), &["releases"][..]),
+        (w.tmp.path(), &["ls"][..]),
+        (w.tmp.path(), &["config"][..]),
+    ] {
+        let out = w.run(cwd, args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.starts_with('╭') && stdout.contains("\n╰"),
+            "{args:?}:\n{stdout}"
+        );
+    }
+    let stdout = String::from_utf8_lossy(&added.stdout);
+    assert!(
+        stdout.contains("\n╭") && stdout.contains("│ install │"),
+        "{stdout}"
     );
 }

@@ -132,28 +132,7 @@ pub fn run(paths: &Paths, remote: &str, name: Option<String>, changes: Changes) 
 }
 
 fn print_tool(tool: &Tool) {
-    println!("  {}     {}", ui::dim("url:"), tool.url);
-    if let Some(path) = &tool.path {
-        println!("  {}    {}", ui::dim("path:"), path.display());
-    }
-    println!(
-        "  {}    {}",
-        ui::dim("pull:"),
-        describe(tool.pull.as_deref(), tool.pull_label())
-    );
-    println!(
-        "  {} {}",
-        ui::dim("install:"),
-        describe(tool.install.as_deref(), tool.install_label())
-    );
-}
-
-/// Commands in magenta, built-in behaviour dimmed.
-fn describe(cmd: Option<&str>, label: &str) -> String {
-    match cmd {
-        Some(c) => ui::cmd(c).to_string(),
-        None => ui::dim(label).to_string(),
-    }
+    println!("{}", crate::ls::details(tool));
 }
 
 /// Default install command for a new entry: `make install-release` when the repo has that target.
