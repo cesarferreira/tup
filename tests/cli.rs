@@ -1022,9 +1022,9 @@ fn releases_reports_commits_since_the_newest_tag() {
     };
     assert_eq!(line("released"), "released released v0.10.0");
     assert_eq!(line("pending"), "pending 2 commits since v0.9.0");
-    assert_eq!(line("untagged"), "untagged no tags");
+    assert_eq!(line("untagged"), "untagged no release tags");
     assert!(
-        out.contains("1 unreleased · 1 released · 1 without tags"),
+        out.contains("1 unreleased · 1 released · 1 without release tags"),
         "{out}"
     );
 }

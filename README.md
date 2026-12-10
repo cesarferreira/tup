@@ -165,13 +165,13 @@ Status shows the current checkout reason if a branch or tracked changes would ca
 Checking 4 tool(s)
 ✔ 🦀 alpha    0.3s  released v0.8.1
 ● 🦀 beta     0.4s  3 commits since v0.2.5
-· 📁 notes    0.3s  no tags
+· 📁 notes    0.3s  no release tags
 ✖ 🔷 gamma    0.2s  couldn't check
 
-1 unreleased · 1 released · 1 without tags · 1 couldn't check
+1 unreleased · 1 released · 1 without release tags · 1 couldn't check
 ```
 
-It reads remote `main` and the remote's tags with `git ls-remote`, picks the highest version tag (`v0.10.0` beats `v0.9.1`; `v1.0.0-rc.1` sorts below `v1.0.0`), and counts the commits between them in your local repo. It never fetches or changes anything. If your local repo doesn't have remote `main` yet, run `tup` to pull it first. The command exits nonzero only when a tool couldn't be checked.
+It reads remote `main` and the remote's tags with `git ls-remote`, picks the highest version tag (`v0.10.0` beats `v0.9.1`; `v1.0.0-rc.1` sorts below `v1.0.0`). Only tags that are a plain version count, so a repo whose tags are all like `nightly-2026` or `release/app/v1.4` shows `no release tags`, and counts the commits between them in your local repo. It never fetches or changes anything. If your local repo doesn't have remote `main` yet, run `tup` to pull it first. The command exits nonzero only when a tool couldn't be checked.
 
 ## Custom pull and install commands
 
