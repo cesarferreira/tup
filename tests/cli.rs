@@ -989,3 +989,42 @@ fn up_to_date_sync_runs_few_git_processes() {
     // status, remote -v, ls-remote.
     assert_eq!(calls.lines().count(), 3, "git calls:\n{calls}");
 }
+
+#[test]
+fn releases_reports_commits_since_the_newest_tag() {
+    let w = World::new();
+    let released = w.tool_repo("released");
+    let pending = w.tool_repo("pending");
+    let untagged = w.tool_repo("untagged");
+    for dev in [&released, &pending, &untagged] {
+        w.ok(dev, &["add", "--pull-only"]);
+    }
+    for dev in [&released, &pending] {
+        git(dev, &["tag", "-a", "v0.9.0", "-m", "v0.9.0"]);
+        git(dev, &["push", "--quiet", "origin", "v0.9.0"]);
+    }
+    // v0.10.0 is newer than v0.9.0 even though it sorts first as text.
+    fs::write(released.join("src/nested/lib.txt"), "v2\n").unwrap();
+    git(&released, &["commit", "--quiet", "-am", "release"]);
+    git(&released, &["tag", "v0.10.0"]);
+    git(&released, &["push", "--quiet", "origin", "main", "v0.10.0"]);
+    for content in ["a", "b"] {
+        fs::write(pending.join("src/nested/lib.txt"), content).unwrap();
+        git(&pending, &["commit", "--quiet", "-am", content]);
+    }
+    git(&pending, &["push", "--quiet", "origin", "main"]);
+
+    let out = w.ok(w.tmp.path(), &["releases"]);
+    let line = |tool: &str| {
+        out.lines()
+            .find(|l| l.starts_with(&format!("{tool} ")))
+            .unwrap_or_else(|| panic!("no row for {tool}:\n{out}"))
+    };
+    assert_eq!(line("released"), "released released v0.10.0");
+    assert_eq!(line("pending"), "pending 2 commits since v0.9.0");
+    assert_eq!(line("untagged"), "untagged no tags");
+    assert!(
+        out.contains("1 unreleased · 1 released · 1 without tags"),
+        "{out}"
+    );
+}

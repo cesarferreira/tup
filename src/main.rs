@@ -3,6 +3,7 @@ mod git;
 mod paths;
 mod progress;
 mod project;
+mod releases;
 mod remove;
 mod settings;
 mod state;
@@ -104,6 +105,12 @@ enum Command {
         #[arg(long, value_enum)]
         icons: Option<IconStyle>,
     },
+    /// Show which tools have commits on remote main since their newest tag
+    Releases {
+        /// Override project icons for this run
+        #[arg(long, value_enum)]
+        icons: Option<IconStyle>,
+    },
     /// Show where the tool list, settings, and local data live
     Config {
         /// Print only the tool list path, e.g. `$EDITOR "$(tup config --path)"`
@@ -155,6 +162,13 @@ fn main() -> Result<()> {
         Command::Status { offline, icons } => {
             let icons = settings::icon_style(&paths.settings_file(), icons)?;
             status::run(&paths, offline, icons)
+        }
+        Command::Releases { icons } => {
+            let icons = settings::icon_style(&paths.settings_file(), icons)?;
+            if !releases::run(&paths, icons)? {
+                std::process::exit(1);
+            }
+            Ok(())
         }
         Command::Config { path } => {
             if path {

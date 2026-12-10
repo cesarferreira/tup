@@ -75,6 +75,7 @@ tup --feature icons off # hide project icons on future runs
 tup --feature icons on  # show project icons on future runs
 tup status             # check every remote in parallel, then show each tool's state
 tup status --offline   # last known state, no network
+tup releases           # which tools have commits since their newest tag
 tup config             # where the tool list and data live
 tup config --path      # only the tool list path
 ```
@@ -155,6 +156,22 @@ other-cli  4a92f37  4a92f37   —          4m ago   synced (pull only)
 If a remote can't be reached, `MAIN` shows the last known value. `INSTALLED` is the last commit whose install command succeeded on this machine. It doesn't prove that the binary on `PATH` matches it.
 
 Status shows the current checkout reason if a branch or tracked changes would cause a skip. A `last sync skipped` label gives the saved reason from the previous sync.
+
+## Releases
+
+`tup releases` tells you which tools have commits on remote `main` that no tag covers yet, so you can spot the ones you forgot to release:
+
+```text
+Checking 4 tool(s)
+✔ 🦀 alpha    0.3s  released v0.8.1
+● 🦀 beta     0.4s  3 commits since v0.2.5
+· 📁 notes    0.3s  no tags
+✖ 🔷 gamma    0.2s  couldn't check
+
+1 unreleased · 1 released · 1 without tags · 1 couldn't check
+```
+
+It reads remote `main` and the remote's tags with `git ls-remote`, picks the highest version tag (`v0.10.0` beats `v0.9.1`; `v1.0.0-rc.1` sorts below `v1.0.0`), and counts the commits between them in your local repo. It never fetches or changes anything. If your local repo doesn't have remote `main` yet, run `tup` to pull it first. The command exits nonzero only when a tool couldn't be checked.
 
 ## Custom pull and install commands
 
