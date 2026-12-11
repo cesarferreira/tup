@@ -1,167 +1,249 @@
-//! Live per-tool spinners when stderr is a terminal; plain lines otherwise.
+//! The results table, drawn while a command works. Every tool's row is on screen
+//! from the start and redrawn in place: a spinner and what the tool is doing,
+//! then its final cells as soon as it finishes. Drawn only when stdout and
+//! stderr are both terminals; otherwise nothing shows until the final table.
 
-use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
-use std::time::Duration;
+use std::io::{IsTerminal, Write as _};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use console::{Alignment, Term, measure_text_width, pad_str, strip_ansi_codes, truncate_str};
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressState, ProgressStyle};
+use console::{Term, strip_ansi_codes, truncate_str};
 
-use crate::project::IconStyle;
-use crate::tools::Tool;
+use crate::table;
 use crate::ui;
 
-/// Columns left free at the end of each row, in case the terminal draws some
-/// characters wider than expected.
-const MARGIN: usize = 4;
-
 const TICK: Duration = Duration::from_millis(80);
-const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "✔"];
+const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// Longest progress message shown in a cell, so a row never wraps mid-run.
+const MESSAGE_WIDTH: usize = 48;
 
 pub struct Board {
-    multi: MultiProgress,
-    live: bool,
+    shared: Arc<Shared>,
+    painter: Option<JoinHandle<()>>,
 }
 
-/// One tool's line on the board while it works.
+struct Shared {
+    header: Vec<String>,
+    rows: Mutex<Vec<Line>>,
+    stop: AtomicBool,
+}
+
+struct Line {
+    tool: String,
+    stage: Option<String>,
+    started: Option<Instant>,
+    ended: Option<Instant>,
+    cells: Option<Vec<String>>,
+}
+
+/// One tool's row while it works.
 pub struct Row {
-    bar: ProgressBar,
-    width: usize,
+    shared: Arc<Shared>,
+    index: usize,
 }
 
 impl Board {
-    pub fn new(tools: &BTreeMap<String, Tool>, icons: IconStyle) -> (Self, Vec<Row>) {
-        let multi = MultiProgress::with_draw_target(ProgressDrawTarget::stderr());
-        let live = !multi.is_hidden();
-        let labels: Vec<_> = tools
-            .iter()
-            .map(|(name, tool)| {
-                if live {
-                    icons.label(name, tool.path.as_deref())
-                } else {
-                    name.clone()
-                }
+    /// `tools` are the first-column cells, in the order the final table uses.
+    pub fn new<const N: usize>(header: [&str; N], tools: Vec<String>) -> (Self, Vec<Row>) {
+        let shared = Arc::new(Shared {
+            header: header.map(String::from).to_vec(),
+            rows: Mutex::new(
+                tools
+                    .into_iter()
+                    .map(|tool| Line {
+                        tool,
+                        stage: None,
+                        started: None,
+                        ended: None,
+                        cells: None,
+                    })
+                    .collect(),
+            ),
+            stop: AtomicBool::new(false),
+        });
+        let count = shared.rows.lock().expect("board lock").len();
+        let rows = (0..count)
+            .map(|index| Row {
+                shared: Arc::clone(&shared),
+                index,
             })
             .collect();
-        let width = labels
-            .iter()
-            .map(|label| measure_text_width(label))
-            .max()
-            .unwrap_or(0);
-        let style =
-            ProgressStyle::with_template("{spinner:.cyan} {prefix:.bold.cyan}  {t:.dim}  {msg}")
-                .expect("valid template")
-                .with_key("t", |state: &ProgressState, w: &mut dyn std::fmt::Write| {
-                    let _ = w.write_str(&elapsed(state.elapsed()));
-                })
-                .tick_strings(SPINNER);
-
-        let rows = labels
-            .into_iter()
-            .map(|label| {
-                let bar = multi.add(ProgressBar::new_spinner());
-                bar.set_style(style.clone());
-                let label = pad_str(&label, width, Alignment::Left, None).into_owned();
-                bar.set_prefix(label);
-                bar.set_message(ui::dim("waiting").to_string());
-                if live {
-                    bar.enable_steady_tick(TICK);
-                }
-                Row { bar, width }
-            })
-            .collect();
-        (Self { multi, live }, rows)
+        let live = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+        let painter = live.then(|| {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || paint(&shared))
+        });
+        (Self { shared, painter }, rows)
     }
 
-    pub fn is_live(&self) -> bool {
-        self.live
+    /// Stop drawing and erase the live table, so the final one takes its place.
+    pub fn finish(mut self) {
+        self.stop();
     }
 
-    /// Print above the bars without tearing them.
-    pub fn println(&self, line: &str) {
-        if self.live {
-            let _ = self.multi.println(line);
-        } else {
-            eprintln!("{line}");
+    fn stop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(painter) = self.painter.take() {
+            let _ = painter.join();
         }
     }
 }
 
+impl Drop for Board {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 impl Row {
-    /// Show what this tool is doing right now. The message is cut short of the
-    /// terminal edge: a row that wraps makes the redraw lose count of its lines
-    /// and leave stale rows behind.
-    pub fn stage(&self, msg: impl Into<Cow<'static, str>>) {
-        let msg = msg.into();
-        // spinner, name, elapsed, the gaps between them, and a safety margin.
-        let used = 2 + self.width + 2 + 6 + 2 + MARGIN;
-        let room = term_width().saturating_sub(used).max(10);
-        self.bar
-            .set_message(truncate_str(&msg, room, "...").into_owned());
+    /// Show what this tool is doing right now.
+    pub fn stage(&self, msg: impl Into<String>) {
+        let msg = strip_ansi_codes(&msg.into()).into_owned();
+        self.update(|line| {
+            line.started.get_or_insert_with(Instant::now);
+            line.stage = Some(msg);
+        });
     }
 
     pub fn activity(&self, what: &str, line: &str) {
         let line = strip_ansi_codes(line.trim()).to_string();
-        self.stage(format!(
-            "{} {}",
-            ui::warn(what),
-            ui::dim(format!("- {line}"))
-        ));
+        self.stage(format!("{what} - {line}"));
     }
 
-    /// Remove the row; the command prints its results in a table afterwards.
+    /// The tool is finished; its row keeps a spinner-free "done" until `done`.
     pub fn finish(&self) {
-        self.bar.finish_and_clear();
+        self.update(|line| {
+            line.ended.get_or_insert_with(Instant::now);
+        });
+    }
+
+    /// The tool is finished; show its final cells (after the tool column).
+    pub fn done(&self, cells: Vec<String>) {
+        self.update(|line| {
+            line.ended.get_or_insert_with(Instant::now);
+            line.cells = Some(cells);
+        });
     }
 
     pub fn elapsed(&self) -> String {
-        elapsed(self.bar.elapsed()).trim().to_string()
+        let rows = self.shared.rows.lock().expect("board lock");
+        elapsed(&rows[self.index]).trim().to_string()
+    }
+
+    fn update(&self, f: impl FnOnce(&mut Line)) {
+        f(&mut self.shared.rows.lock().expect("board lock")[self.index]);
     }
 }
 
-/// Fixed-width elapsed time so running and finished rows line up.
-fn elapsed(d: Duration) -> String {
+fn paint(shared: &Shared) {
+    let term = Term::stderr();
+    let mut drawn = 0;
+    let mut frame = 0;
+    loop {
+        let stop = shared.stop.load(Ordering::Relaxed);
+        let (rows, cols) = term.size();
+        let mut out = String::new();
+        if drawn > 0 {
+            // Back to the top of the last frame, and clear it.
+            out.push_str(&format!("\x1b[{drawn}A\r\x1b[J"));
+        }
+        drawn = 0;
+        if !stop {
+            let text = render(shared, frame, usize::from(cols));
+            let lines = text.lines().count();
+            // A frame taller than the screen can't be redrawn in place.
+            let text = if lines < usize::from(rows) {
+                text
+            } else {
+                summary(shared, frame)
+            };
+            drawn = text.lines().count();
+            out.push_str(&text);
+            out.push('\n');
+        }
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(out.as_bytes());
+        let _ = err.flush();
+        drop(err);
+        if stop {
+            return;
+        }
+        frame += 1;
+        thread::sleep(TICK);
+    }
+}
+
+fn render(shared: &Shared, frame: usize, cols: usize) -> String {
+    let header: Vec<&str> = shared.header.iter().map(String::as_str).collect();
+    let mut table = table::details();
+    table.set_header(header.iter().map(|h| ui::bold(*h).to_string()));
+    // One column short of the edge, in case the terminal draws a character wider.
+    table.set_width(cols.saturating_sub(1).max(20) as u16);
+    let spinner = SPINNER[frame % SPINNER.len()];
+    for line in shared.rows.lock().expect("board lock").iter() {
+        let mut cells = vec![line.tool.clone()];
+        match (&line.cells, line.ended, &line.stage) {
+            (Some(done), _, _) => cells.extend(done.iter().cloned()),
+            (None, Some(_), _) => cells.push(format!("{} {}", ui::good("✔"), ui::dim("done"))),
+            (None, None, Some(stage)) => cells.push(format!(
+                "{} {} {}",
+                ui::warn(spinner),
+                truncate_str(stage, MESSAGE_WIDTH, "..."),
+                ui::dim(elapsed(line).trim())
+            )),
+            (None, None, None) => cells.push(ui::dim("waiting").to_string()),
+        }
+        cells.resize(header.len(), String::new());
+        table.add_row(cells);
+    }
+    table.to_string()
+}
+
+fn summary(shared: &Shared, frame: usize) -> String {
+    let rows = shared.rows.lock().expect("board lock");
+    let done = rows.iter().filter(|line| line.ended.is_some()).count();
+    format!(
+        "{} {}",
+        ui::warn(SPINNER[frame % SPINNER.len()]),
+        ui::dim(format!("{done}/{} done", rows.len()))
+    )
+}
+
+/// Fixed-width elapsed time, from the first stage to the finish (or now).
+fn elapsed(line: &Line) -> String {
+    let d = match line.started {
+        Some(start) => line.ended.unwrap_or_else(Instant::now) - start,
+        None => Duration::ZERO,
+    };
     let secs = d.as_secs_f64();
-    let mut out = String::new();
     if secs < 60.0 {
-        let _ = write!(out, "{secs:>5.1}s");
+        format!("{secs:>5.1}s")
     } else {
         let s = secs as u64;
-        let _ = write!(out, "{:>2}m{:02}s", s / 60, s % 60);
+        format!("{:>2}m{:02}s", s / 60, s % 60)
     }
-    out
-}
-
-fn term_width() -> usize {
-    Term::stderr()
-        .size_checked()
-        .map(|(_, cols)| usize::from(cols))
-        .unwrap_or(80)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use console::measure_text_width;
 
     #[test]
-    fn long_messages_never_reach_the_terminal_edge() {
-        let tools = BTreeMap::from([(
-            "cesarferreira.github.io".into(),
-            Tool {
-                url: String::new(),
-                path: None,
-                install: None,
-                pull: None,
-            },
-        )]);
-        let (_board, rows) = Board::new(&tools, IconStyle::None);
-        let row = &rows[0];
-        let long = format!("Compiling {}", "x".repeat(500));
-        row.activity("installing", &long);
-        let shown = console::measure_text_width(&row.bar.message());
-        let fixed = 2 + row.width + 2 + 6 + 2;
-        assert!(shown + fixed + MARGIN <= term_width(), "{shown}");
-        assert!(row.bar.message().contains("..."));
+    fn rows_never_reach_the_terminal_edge() {
+        let (board, rows) = Board::new(
+            ["Tool", "Result", "Time"],
+            vec!["cesarferreira.github.io".into(), "tup".into()],
+        );
+        rows[0].activity("installing", &format!("Compiling {}", "x".repeat(500)));
+        rows[1].done(vec!["installed".into(), "1.0s".into()]);
+        let text = render(&board.shared, 0, 80);
+        assert!(text.contains("..."), "{text}");
+        assert!(text.contains("installed"), "{text}");
+        for line in text.lines() {
+            assert!(measure_text_width(line) < 80, "{line}");
+        }
     }
 }

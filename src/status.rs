@@ -6,6 +6,8 @@ use anyhow::Result;
 use crate::git;
 use crate::paths::Paths;
 use crate::progress::Board;
+
+const HEADER: [&str; 6] = ["Tool", "Main", "Local", "Installed", "Checked", "Status"];
 use crate::project::IconStyle;
 use crate::state::{ErrorKind, State, ToolError, ToolState, ago, now};
 use crate::sync::{acquire_lock, short, skip_reason};
@@ -38,10 +40,7 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
     let mut unreachable = BTreeMap::new();
     let mut local_skips = BTreeMap::new();
     if !offline && !list.tools.is_empty() {
-        let (board, rows) = Board::new(&list.tools, icons);
-        if board.is_live() {
-            board.println(&ui::dim(format!("Checking {} tool(s)", list.tools.len())).to_string());
-        }
+        let (board, rows) = Board::new(HEADER, table::tools(&list.tools, icons));
         let state_ref = &state;
         let results: Vec<_> = thread::scope(|s| {
             let handles: Vec<_> = list
@@ -50,11 +49,12 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
                 .zip(rows)
                 .map(|((name, tool), row)| {
                     s.spawn(move || {
-                        row.stage(ui::warn("checking remote main").to_string());
+                        row.stage("checking remote main");
                         let mut st = state_ref.tools.get(name).cloned().unwrap_or_default();
                         let local_skip = read_local_checkout(tool, &mut st);
                         let missed = apply(&mut st, check_remote(tool), now);
-                        row.finish();
+                        let (label, tone) = describe(Some(tool), &st, local_skip.as_deref());
+                        row.done(cells(&st, tone.paint(label), now).to_vec());
                         (name.clone(), st, missed, local_skip)
                     })
                 })
@@ -64,6 +64,7 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
                 .map(|h| h.join().expect("status thread panicked"))
                 .collect()
         });
+        board.finish();
         for (name, st, missed, local_skip) in results {
             if let Some(message) = missed {
                 unreachable.insert(name.clone(), message);
@@ -98,7 +99,7 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
     }
 
     let empty = ToolState::default();
-    let mut table = table::new(["Tool", "Main", "Local", "Installed", "Checked", "Status"]);
+    let mut table = table::new(HEADER);
     let mut details = Vec::new();
     let mut pending = false;
     for name in names {
@@ -106,16 +107,11 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
         let st = state.tools.get(name).unwrap_or(&empty);
         let (label, tone) = describe(tool, st, local_skips.get(name).map(String::as_str));
         pending |= matches!(tone, Tone::Warn);
+        let [main, local, installed, checked, status] = cells(st, tone.paint(label), now);
+        let tool_cell = table::tool(icons, name, tool.and_then(|tool| tool.path.as_deref()));
         table::row(
             &mut table,
-            [
-                table::tool(icons, name, tool.and_then(|tool| tool.path.as_deref())),
-                sha(&st.remote_main),
-                sha(&st.checkout),
-                sha(&st.installed),
-                ui::dim(ago(st.remote_checked_at, now)).to_string(),
-                tone.paint(label),
-            ],
+            [tool_cell, main, local, installed, checked, status],
         );
         if tool.is_none() {
             details.push(format!(
@@ -157,6 +153,17 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
     };
     println!("{}", ui::dim(footer));
     Ok(())
+}
+
+/// Every cell after the tool name.
+fn cells(st: &ToolState, status: String, now: u64) -> [String; 5] {
+    [
+        sha(&st.remote_main),
+        sha(&st.checkout),
+        sha(&st.installed),
+        ui::dim(ago(st.remote_checked_at, now)).to_string(),
+        status,
+    ]
 }
 
 /// Refresh the local `main` SHA and report why the current working tree would be skipped.

@@ -13,6 +13,8 @@ use crate::table;
 use crate::tools::{Tool, ToolList};
 use crate::ui;
 
+const HEADER: [&str; 4] = ["Tool", "Latest tag", "Since tag", "Status"];
+
 enum Outcome {
     Released { tag: String },
     Unreleased { tag: String, commits: u64 },
@@ -30,10 +32,7 @@ pub fn run(paths: &Paths, icons: IconStyle) -> Result<bool> {
         return Ok(true);
     }
 
-    let (board, rows) = Board::new(&list.tools, icons);
-    if board.is_live() {
-        board.println(&ui::dim(format!("Checking {} tool(s)", list.tools.len())).to_string());
-    }
+    let (board, rows) = Board::new(HEADER, table::tools(&list.tools, icons));
     let results: Vec<Result<Outcome>> = thread::scope(|s| {
         let handles: Vec<_> = list
             .tools
@@ -41,9 +40,9 @@ pub fn run(paths: &Paths, icons: IconStyle) -> Result<bool> {
             .zip(rows)
             .map(|(tool, row)| {
                 s.spawn(move || {
-                    row.stage(ui::warn("checking tags").to_string());
+                    row.stage("checking tags");
                     let result = check(tool);
-                    row.finish();
+                    row.done(cells(&result).1.to_vec());
                     result
                 })
             })
@@ -53,45 +52,28 @@ pub fn run(paths: &Paths, icons: IconStyle) -> Result<bool> {
             .map(|h| h.join().expect("releases thread panicked"))
             .collect()
     });
+    board.finish();
 
     let mut counts = [0; 4];
     let mut details = Vec::new();
-    let mut table = table::new(["Tool", "Latest tag", "Since tag", "Status"]);
+    let mut table = table::new(HEADER);
     for ((name, tool), result) in list.tools.iter().zip(&results) {
-        let (tag, since, status) = match result {
-            Ok(Outcome::Unreleased { tag, commits }) => {
-                counts[0] += 1;
-                (
-                    tag.as_str(),
-                    ui::warn(plural(*commits)),
-                    ui::warn("unreleased"),
-                )
-            }
-            Ok(Outcome::Released { tag }) => {
-                counts[1] += 1;
-                (tag.as_str(), ui::dim("—".into()), ui::good("released"))
-            }
-            Ok(Outcome::NoTags) => {
-                counts[2] += 1;
-                ("—", ui::dim("—".into()), ui::dim("no release tags"))
-            }
-            Err(err) => {
-                counts[3] += 1;
-                details.push(format!(
-                    "{}: {}",
-                    ui::name(name),
-                    ui::dim(format!("{err:#}"))
-                ));
-                ("—", ui::dim("—".into()), ui::bad("couldn't check"))
-            }
-        };
+        let (kind, [tag, since, status]) = cells(result);
+        counts[kind] += 1;
+        if let Err(err) = result {
+            details.push(format!(
+                "{}: {}",
+                ui::name(name),
+                ui::dim(format!("{err:#}"))
+            ));
+        }
         table::row(
             &mut table,
             [
                 table::tool(icons, name, tool.path.as_deref()),
-                tag.to_string(),
-                since.to_string(),
-                status.to_string(),
+                tag,
+                since,
+                status,
             ],
         );
     }
@@ -115,6 +97,32 @@ pub fn run(paths: &Paths, icons: IconStyle) -> Result<bool> {
     println!();
     println!("{}", parts.join(&ui::dim(" · ").to_string()));
     Ok(counts[3] == 0)
+}
+
+/// Which count the result goes in, and its Latest tag, Since tag and Status cells.
+fn cells(result: &Result<Outcome>) -> (usize, [String; 3]) {
+    let dash = || ui::dim("—".to_string()).to_string();
+    match result {
+        Ok(Outcome::Unreleased { tag, commits }) => (
+            0,
+            [
+                tag.clone(),
+                ui::warn(plural(*commits)).to_string(),
+                ui::warn("unreleased").to_string(),
+            ],
+        ),
+        Ok(Outcome::Released { tag }) => {
+            (1, [tag.clone(), dash(), ui::good("released").to_string()])
+        }
+        Ok(Outcome::NoTags) => (
+            2,
+            ["—".into(), dash(), ui::dim("no release tags").to_string()],
+        ),
+        Err(_) => (
+            3,
+            ["—".into(), dash(), ui::bad("couldn't check").to_string()],
+        ),
+    }
 }
 
 fn check(tool: &Tool) -> Result<Outcome> {

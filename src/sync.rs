@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, mpsc};
@@ -12,6 +12,8 @@ use anyhow::{Context, Result, bail};
 use crate::git;
 use crate::paths::Paths;
 use crate::progress::{Board, Row};
+
+const HEADER: [&str; 4] = ["Tool", "Result", "Commit", "Time"];
 use crate::project::IconStyle;
 use crate::state::{ErrorKind, State, ToolError, ToolState, now};
 use crate::table;
@@ -36,16 +38,16 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
 
     let total = list.tools.len();
     let jobs = jobs.unwrap_or(total).clamp(1, total);
-    let (board, rows) = Board::new(&list.tools, icons);
-    if board.is_live() {
-        board.println(
-            &ui::err_dim(format!(
+    if std::io::stderr().is_terminal() {
+        eprintln!(
+            "{}",
+            ui::err_dim(format!(
                 "{} {total} tool(s), {jobs} at a time",
                 if install { "Syncing" } else { "Pulling" }
             ))
-            .to_string(),
         );
     }
+    let (board, rows) = Board::new(HEADER, table::tools(&list.tools, icons));
 
     let queue: Mutex<Vec<_>> = Mutex::new(
         list.tools
@@ -78,7 +80,7 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
                     let result =
                         sync_tool(paths, &name, &tool, &mut entry, &row, install, &mut change);
                     row.finish();
-                    let cells = [
+                    let cells = vec![
                         table::tool(icons, &name, tool.path.as_deref()),
                         match &result {
                             Ok(outcome) => outcome.describe(change),
@@ -87,6 +89,7 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
                         ui::dim(entry.checkout.as_deref().map_or("—", short)).to_string(),
                         ui::dim(row.elapsed()).to_string(),
                     ];
+                    row.done(cells[1..].to_vec());
                     entry.skipped = match &result {
                         Ok(Outcome::Skipped(reason)) => Some(reason.clone()),
                         _ => None,
@@ -112,10 +115,11 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
         }
         Ok(())
     })?;
+    board.finish();
 
-    let mut table = table::new(["Tool", "Result", "Commit", "Time"]);
+    let mut table = table::new(HEADER);
     for cells in rows.into_values() {
-        table::row(&mut table, cells);
+        table.add_row(cells);
     }
     println!("{table}");
     print_failures(paths, &mut failures);

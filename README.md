@@ -56,7 +56,7 @@ broken-cli install failed; will retry: install command exited with code 2; log: 
 2 pulled (5 commits) · 2 installed · 1 up to date · 1 skipped · 1 install failed
 ```
 
-All tools sync in parallel. While they run, each tool gets a spinner row showing what it is doing, including the latest line of install output. When they finish, the rows give way to a table of which checkouts moved, how many commits they gained, and any install result. Failures are explained under the table. The totals count pulls and installs separately, so a tool can appear in both. A pipe or timer gets the same table without colors or icons.
+All tools sync in parallel. The results table is on screen from the start: a tool that is still running shows a spinner and what it is doing, including the latest line of install output, and each row fills in with which checkout moved, how many commits it gained, and any install result as soon as that tool finishes. Failures are explained under the table. The totals count pulls and installs separately, so a tool can appear in both. A pipe or timer gets the same table without colors or icons.
 
 In a terminal, every table shows project icons based on files in each registered checkout. For example, `Cargo.toml` gets 🦀, `go.mod` gets 🐹, `pyproject.toml` gets 🐍, and `tsconfig.json` gets 🔷. A repo with no recognized files gets 📁. Use `--icons nerd` with a current Nerd Font or `--icons none` for text-only names on a single run.
 
