@@ -151,14 +151,9 @@ fn paint(shared: &Shared) {
         }
         drawn = 0;
         if !stop {
-            let text = render(shared, frame, usize::from(cols));
-            let lines = text.lines().count();
-            // A frame taller than the screen can't be redrawn in place.
-            let text = if lines < usize::from(rows) {
-                text
-            } else {
-                summary(shared, frame)
-            };
+            // Redrawing in place only works while the frame fits on screen.
+            let text = render(shared, frame, usize::from(cols), usize::from(rows))
+                .unwrap_or_else(|| summary(shared, frame));
             drawn = text.lines().count();
             out.push_str(&text);
             out.push('\n');
@@ -175,30 +170,65 @@ fn paint(shared: &Shared) {
     }
 }
 
-fn render(shared: &Shared, frame: usize, cols: usize) -> String {
-    let header: Vec<&str> = shared.header.iter().map(String::as_str).collect();
-    let mut table = table::details();
-    table.set_header(header.iter().map(|h| ui::bold(*h).to_string()));
-    // One column short of the edge, in case the terminal draws a character wider.
-    table.set_width(cols.saturating_sub(1).max(20) as u16);
+/// The live table, shorter than `max_lines`. When every row doesn't fit, the
+/// running tools come first, then waiting ones, then finished ones, and the
+/// rest are folded into one "more" row. `None` if not even that fits.
+fn render(shared: &Shared, frame: usize, cols: usize, max_lines: usize) -> Option<String> {
+    let lines = shared.rows.lock().expect("board lock");
     let spinner = SPINNER[frame % SPINNER.len()];
-    for line in shared.rows.lock().expect("board lock").iter() {
-        let mut cells = vec![line.tool.clone()];
-        match (&line.cells, line.ended, &line.stage) {
-            (Some(done), _, _) => cells.extend(done.iter().cloned()),
-            (None, Some(_), _) => cells.push(format!("{} {}", ui::good("✔"), ui::dim("done"))),
-            (None, None, Some(stage)) => cells.push(format!(
-                "{} {} {}",
-                ui::warn(spinner),
-                truncate_str(stage, MESSAGE_WIDTH, "..."),
-                ui::dim(elapsed(line).trim())
-            )),
-            (None, None, None) => cells.push(ui::dim("waiting").to_string()),
+    let width = shared.header.len();
+    let rows: Vec<Vec<String>> = lines
+        .iter()
+        .map(|line| cells(line, spinner, width))
+        .collect();
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by_key(|&i| match (lines[i].started, lines[i].ended) {
+        (Some(_), None) => 0,
+        (None, None) => 1,
+        _ => 2,
+    });
+    let done = lines.iter().filter(|line| line.ended.is_some()).count();
+    drop(lines);
+
+    (0..=rows.len()).rev().find_map(|shown| {
+        let mut picked = order[..shown].to_vec();
+        picked.sort_unstable();
+        let mut table = table::details();
+        table.set_header(shared.header.iter().map(|h| ui::bold(h).to_string()));
+        // One column short of the edge, in case the terminal draws a character wider.
+        table.set_width(cols.saturating_sub(1).max(20) as u16);
+        for i in picked {
+            table.add_row(rows[i].clone());
         }
-        cells.resize(header.len(), String::new());
-        table.add_row(cells);
+        let hidden = rows.len() - shown;
+        if hidden > 0 {
+            let mut more = vec![
+                ui::dim(format!("… {hidden} more")).to_string(),
+                ui::dim(format!("{done}/{} done", rows.len())).to_string(),
+            ];
+            more.resize(width, String::new());
+            table.add_row(more);
+        }
+        let text = table.to_string();
+        (text.lines().count() < max_lines).then_some(text)
+    })
+}
+
+fn cells(line: &Line, spinner: &str, width: usize) -> Vec<String> {
+    let mut cells = vec![line.tool.clone()];
+    match (&line.cells, line.ended, &line.stage) {
+        (Some(done), _, _) => cells.extend(done.iter().cloned()),
+        (None, Some(_), _) => cells.push(format!("{} {}", ui::good("✔"), ui::dim("done"))),
+        (None, None, Some(stage)) => cells.push(format!(
+            "{} {} {}",
+            ui::warn(spinner),
+            truncate_str(stage, MESSAGE_WIDTH, "..."),
+            ui::dim(elapsed(line).trim())
+        )),
+        (None, None, None) => cells.push(ui::dim("waiting").to_string()),
     }
-    table.to_string()
+    cells.resize(width, String::new());
+    cells
 }
 
 fn summary(shared: &Shared, frame: usize) -> String {
@@ -239,11 +269,29 @@ mod tests {
         );
         rows[0].activity("installing", &format!("Compiling {}", "x".repeat(500)));
         rows[1].done(vec!["installed".into(), "1.0s".into()]);
-        let text = render(&board.shared, 0, 80);
+        let text = render(&board.shared, 0, 80, 40).unwrap();
         assert!(text.contains("..."), "{text}");
         assert!(text.contains("installed"), "{text}");
         for line in text.lines() {
             assert!(measure_text_width(line) < 80, "{line}");
         }
+    }
+
+    #[test]
+    fn a_short_terminal_shows_running_tools_first() {
+        let names = (0..20).map(|i| format!("tool{i:02}")).collect();
+        let (board, rows) = Board::new(["Tool", "Result"], names);
+        for row in &rows[..15] {
+            row.done(vec!["up to date".into()]);
+        }
+        rows[17].stage("installing");
+        let text = render(&board.shared, 0, 80, 12).unwrap();
+        assert!(text.lines().count() < 12, "{text}");
+        assert!(text.contains("tool17"), "{text}");
+        assert!(
+            text.contains("more") && text.contains("15/20 done"),
+            "{text}"
+        );
+        assert!(render(&board.shared, 0, 80, 3).is_none());
     }
 }
