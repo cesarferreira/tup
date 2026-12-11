@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.6] - 2026-12-11
+
+### 🚀 Features
+
+- Add releases command to spot unreleased commits
+- Show every command's results in a table and add tup ls
+- Draw the results table live and fill rows in place
+- Make install use the release recipe
+
+### 🐛 Bug Fixes
+
+- Show sync failure reasons in terminal rows
+- Check local checkout before refreshing remote main
+- Only count plain version tags as releases
+- Keep the live table on screen in short terminals
+
+### 💼 Other
+
+- Rename toolsync to tup
+- Updated cargo lock
 ## [0.2.5] - 2026-11-28
 
 ### 🚀 Features
