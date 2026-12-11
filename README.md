@@ -30,7 +30,7 @@ tup add -y    # accept the defaults without asking
 
 ```text
 ✔ How should tup pull my-tool? · Built-in git fast-forward
-✔ How should tup install my-tool? · Run `make install-release`
+✔ How should tup install my-tool? · Run `make install`
 Added my-tool (syncs main in place)
 ```
 
@@ -70,7 +70,7 @@ tup ls
 ╭────────────┬──────────────────┬──────────────────┬──────────────────────╮
 │ Tool       │ Path             │ Pull             │ Install              │
 ╞════════════╪══════════════════╪══════════════════╪══════════════════════╡
-│ 🦀 my-tool │ ~/code/my-tool   │ git fast-forward │ make install-release │
+│ 🦀 my-tool │ ~/code/my-tool   │ git fast-forward │ make install         │
 │ 📁 notes   │ ~/notes          │ stax rs          │ pull only            │
 ╰────────────┴──────────────────┴──────────────────┴──────────────────────╯
 2 tool(s) in ~/.config/tup/tools.toml
@@ -106,14 +106,14 @@ tup config --path      # only the tool list path
 
 | Flag | Effect |
 |---|---|
-| `--install [CMD]` | Install after each new commit on `main` (default command: `make install-release`) |
+| `--install [CMD]` | Install after each new commit on `main` (default command: `make install`) |
 | `--pull-only` | Stop installing |
 | `--pull <CMD>` | Custom pull command; `""` goes back to the built-in git fast-forward |
 | `--remote <NAME>` | Remote to register (default: `origin`) |
 | `--name <NAME>` | Entry name (default: repo name from the URL) |
 | `-y`, `--yes` | Accept defaults without asking |
 
-For a new tool, the default install is `make install-release` when the repo's Makefile has that target, and pull only otherwise. Running `add` again keeps the current settings unless you change them, so it never turns off installing by accident. `add` never asks when you pass `-y` or when it isn't attached to a terminal, so it's safe in scripts.
+For a new tool, tup detects `make install` in the repo's Makefile. If the Makefile still has `install-release`, tup prefers that target to keep installing the release build. Repos with neither target default to pull only. Existing entries set to `make install-release` automatically use `make install` when the repo renames the target. Running `add` again keeps the current settings unless you change them, so it never turns off installing by accident. `add` never asks when you pass `-y` or when it isn't attached to a terminal, so it's safe in scripts.
 
 ## Configuration
 
@@ -124,7 +124,7 @@ Each machine keeps its own tool list. Each entry has the repo URL, the repo's pa
 [tools.my-tool]
 url = "git@github.com:you/my-tool.git"
 path = "/home/you/code/my-tool"
-install = "make install-release"   # absent = pull only
+install = "make install"            # absent = pull only
 pull = "stax rs"                   # absent = built-in git fast-forward
 ```
 

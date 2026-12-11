@@ -63,7 +63,7 @@ struct SyncArgs {
 enum Command {
     /// Register the current repo's remote `main` on this machine
     Add {
-        /// Install after each new commit on main [default command: make install-release]
+        /// Install after each new commit on main [default command: make install]
         #[arg(
             long,
             value_name = "CMD",

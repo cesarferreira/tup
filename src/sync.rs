@@ -17,7 +17,7 @@ const HEADER: [&str; 4] = ["Tool", "Result", "Commit", "Time"];
 use crate::project::IconStyle;
 use crate::state::{ErrorKind, State, ToolError, ToolState, now};
 use crate::table;
-use crate::tools::{Tool, ToolList};
+use crate::tools::{LEGACY_INSTALL, Tool, ToolList, detect_install};
 use crate::ui;
 
 /// Returns `false` when any tool failed; the failures are already reported.
@@ -457,6 +457,11 @@ fn sync_tool(
         return Ok(Outcome::InstallSkipped);
     }
 
+    let install_cmd = if install_cmd == LEGACY_INSTALL {
+        detect_install(dir).unwrap_or(install_cmd)
+    } else {
+        install_cmd
+    };
     row.stage(format!(
         "{} {}",
         ui::warn("installing"),

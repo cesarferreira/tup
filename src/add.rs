@@ -1,6 +1,5 @@
-use std::fs;
 use std::io::IsTerminal;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use dialoguer::theme::ColorfulTheme;
@@ -76,7 +75,7 @@ pub fn run(paths: &Paths, remote: &str, name: Option<String>, changes: Changes) 
     let mut tool = previous.clone().unwrap_or_else(|| Tool {
         url: url.clone(),
         path: None,
-        install: detect_install(&root),
+        install: tools::detect_install(&root).map(str::to_owned),
         pull: None,
     });
     // Sync works in this repo, so follow it if it moved.
@@ -133,20 +132,6 @@ pub fn run(paths: &Paths, remote: &str, name: Option<String>, changes: Changes) 
 
 fn print_tool(tool: &Tool) {
     println!("{}", crate::ls::details(tool));
-}
-
-/// Default install command for a new entry: `make install-release` when the repo has that target.
-fn detect_install(root: &Path) -> Option<String> {
-    let makefile = fs::read_to_string(root.join("Makefile")).unwrap_or_default();
-    makefile_has_target(&makefile, "install-release").then(|| DEFAULT_INSTALL.to_string())
-}
-
-fn makefile_has_target(makefile: &str, target: &str) -> bool {
-    makefile.lines().any(|line| {
-        line.split_once(':').is_some_and(|(names, rest)| {
-            !rest.starts_with('=') && names.split_whitespace().any(|n| n == target)
-        })
-    })
 }
 
 fn prompt_pull(
@@ -235,19 +220,6 @@ fn name_from_url(url: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn finds_makefile_targets() {
-        let mk = "VAR := x\n.PHONY: build install-release\nbuild:\n\tcargo build\ninstall-release: build\n";
-        assert!(makefile_has_target(mk, "install-release"));
-        assert!(makefile_has_target(mk, "build"));
-        assert!(!makefile_has_target(mk, "install"));
-        assert!(!makefile_has_target(
-            "install-release := 1\n",
-            "install-release"
-        ));
-        assert!(!makefile_has_target("", "install-release"));
-    }
 
     #[test]
     fn derives_names_from_urls() {

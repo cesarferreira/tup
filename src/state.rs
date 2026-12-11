@@ -22,7 +22,7 @@ pub struct ToolState {
     pub remote_checked_at: Option<u64>,
     /// HEAD of the local repo after the last sync that reached it.
     pub checkout: Option<String>,
-    /// SHA of the last successful `make install-release`.
+    /// SHA of the last successful install.
     pub installed: Option<String>,
     pub installed_at: Option<u64>,
     pub last_run_at: Option<u64>,

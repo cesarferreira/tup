@@ -6,7 +6,8 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-const MAKEFILE: &str = "install-release:\n\t@echo installed >> \"$(INSTALL_COUNTER)\"\n\t@test -z \"$(FAIL_INSTALL)\"\n";
+const MAKEFILE: &str =
+    "install:\n\t@echo installed >> \"$(INSTALL_COUNTER)\"\n\t@test -z \"$(FAIL_INSTALL)\"\n";
 
 struct World {
     tmp: TempDir,
@@ -196,10 +197,7 @@ fn add_from_subfolder_on_feature_branch_records_repo_without_touching_it() {
     let list = w.tools_toml();
     assert!(list.contains("[tools.my-tool]"), "{list}");
     assert!(list.contains("my-tool.git"), "{list}");
-    assert!(
-        list.contains("install = \"make install-release\""),
-        "{list}"
-    );
+    assert!(list.contains("install = \"make install\""), "{list}");
     assert!(!list.contains("pull"), "{list}");
     assert!(!list.contains("feature"), "{list}");
     let root = fs::canonicalize(&dev).unwrap();
@@ -232,26 +230,17 @@ fn add_merges_flags_into_existing_entries() {
     assert!(!w.tools_toml().contains("install"));
 
     w.ok(&dev, &["add", "--install"]);
-    assert!(
-        w.tools_toml()
-            .contains("install = \"make install-release\"")
-    );
+    assert!(w.tools_toml().contains("install = \"make install\""));
 
     // Plain add never silently disables install.
     let out = w.ok(&dev, &["add", "--yes"]);
     assert!(out.contains("already registered"), "{out}");
-    assert!(
-        w.tools_toml()
-            .contains("install = \"make install-release\"")
-    );
+    assert!(w.tools_toml().contains("install = \"make install\""));
 
     w.ok(&dev, &["add", "--pull", "stax rs"]);
     let list = w.tools_toml();
     assert!(list.contains("pull = \"stax rs\""), "{list}");
-    assert!(
-        list.contains("install = \"make install-release\""),
-        "{list}"
-    );
+    assert!(list.contains("install = \"make install\""), "{list}");
 
     w.ok(&dev, &["add", "--install", "cargo install --path ."]);
     assert!(
@@ -360,6 +349,40 @@ fn custom_install_command_runs_in_checkout() {
     );
     w.sync();
     assert_eq!(fs::read_to_string(w.counter()).unwrap(), "custom-v1\n");
+}
+
+#[test]
+fn legacy_install_follows_the_target_rename_after_pull() {
+    let w = World::new();
+    let dev = w.tool_repo("my-tool");
+    let legacy = format!(
+        "install:\n\t@false\n{}",
+        MAKEFILE.replacen("install:", "install-release:", 1)
+    );
+    fs::write(dev.join("Makefile"), legacy).unwrap();
+    git(&dev, &["commit", "--quiet", "-am", "old install targets"]);
+    git(&dev, &["push", "--quiet", "origin", "main"]);
+
+    w.ok(&dev, &["add", "-y"]);
+    let original_config = w.tools_toml();
+    assert!(original_config.contains("install = \"make install-release\""));
+    w.sync();
+    assert_eq!(w.installs(), 1);
+
+    let remotes = w.path("remotes");
+    git(&remotes, &["clone", "--quiet", "my-tool.git", "migration"]);
+    let migration = remotes.join("migration");
+    fs::write(migration.join("Makefile"), MAKEFILE).unwrap();
+    git(
+        &migration,
+        &["commit", "--quiet", "-am", "rename install target"],
+    );
+    git(&migration, &["push", "--quiet", "origin", "main"]);
+
+    let out = w.sync();
+    assert!(out.contains("pulled +1 commit · installed"), "{out}");
+    assert_eq!(w.installs(), 2);
+    assert_eq!(w.tools_toml(), original_config);
 }
 
 #[test]
@@ -1071,11 +1094,17 @@ fn ls_lists_tools_and_how_they_sync() {
     };
     assert_eq!(
         row("my-tool"),
-        format!("my-tool {} stax rs make install-release", dev.display())
+        format!(
+            "my-tool {} stax rs make install",
+            dev.canonicalize().unwrap().display()
+        )
     );
     assert_eq!(
         row("other-cli"),
-        format!("other-cli {} git fast-forward pull only", other.display())
+        format!(
+            "other-cli {} git fast-forward pull only",
+            other.canonicalize().unwrap().display()
+        )
     );
     assert!(out.contains("2 tool(s) in"), "{out}");
     assert_eq!(w.ok(w.tmp.path(), &["list"]), out);

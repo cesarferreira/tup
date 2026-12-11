@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,26 @@ pub struct Tool {
     pub pull: Option<String>,
 }
 
-pub const DEFAULT_INSTALL: &str = "make install-release";
+pub const DEFAULT_INSTALL: &str = "make install";
+pub const LEGACY_INSTALL: &str = "make install-release";
+
+pub fn detect_install(root: &Path) -> Option<&'static str> {
+    let makefile = fs::read_to_string(root.join("Makefile")).ok()?;
+    // Older projects can have both targets, with `install` building in debug mode.
+    if makefile_has_target(&makefile, "install-release") {
+        Some(LEGACY_INSTALL)
+    } else {
+        makefile_has_target(&makefile, "install").then_some(DEFAULT_INSTALL)
+    }
+}
+
+fn makefile_has_target(makefile: &str, target: &str) -> bool {
+    makefile.lines().any(|line| {
+        line.split_once(':').is_some_and(|(names, rest)| {
+            !rest.starts_with('=') && names.split_whitespace().any(|n| n == target)
+        })
+    })
+}
 
 impl Tool {
     pub fn install_label(&self) -> &str {
@@ -84,6 +103,16 @@ pub fn validate_name(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_makefile_targets() {
+        let mk = "VAR := x\n.PHONY: build install-release\nbuild:\n\tcargo build\ninstall-release: build\n";
+        assert!(makefile_has_target(mk, "install-release"));
+        assert!(makefile_has_target(mk, "build"));
+        assert!(!makefile_has_target(mk, "install"));
+        assert!(!makefile_has_target("install := 1\n", "install"));
+        assert!(!makefile_has_target("", "install"));
+    }
 
     #[test]
     fn accepts_typical_names() {
