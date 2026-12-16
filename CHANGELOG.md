@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### 🚀 Features
+
+- In a terminal, `tup sync` ends with a line naming tools whose `main` has commits since their newest version tag. Turn it off with `tup --feature release-hints off`.
+- The built-in pull also fetches new tags on `main`.
+
 ## [0.3.0] - 2026-12-16
 
 ### ⚡ Performance

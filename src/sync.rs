@@ -15,6 +15,7 @@ use crate::progress::{Board, Row};
 
 const HEADER: [&str; 4] = ["Tool", "Result", "Commit", "Time"];
 use crate::project::IconStyle;
+use crate::releases;
 use crate::state::{ErrorKind, State, ToolError, ToolState, now};
 use crate::table;
 use crate::tools::{LEGACY_INSTALL, Tool, ToolList, detect_install};
@@ -22,7 +23,15 @@ use crate::ui;
 
 /// Returns `false` when any tool failed; the failures are already reported.
 /// With `install` false, tools are only pulled.
-pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) -> Result<bool> {
+/// With `release_hints`, ends with a line naming tools whose `main` has commits
+/// since their newest local version tag.
+pub fn run(
+    paths: &Paths,
+    jobs: Option<usize>,
+    install: bool,
+    icons: IconStyle,
+    release_hints: bool,
+) -> Result<bool> {
     let _lock = acquire_lock(paths)?;
 
     let list = ToolList::load(paths)?;
@@ -65,6 +74,7 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
     let mut failures: Vec<(String, ToolError)> = Vec::new();
     let mut summary = Summary::default();
     let mut rows = BTreeMap::new();
+    let mut unreleased = Vec::new();
     thread::scope(|scope| -> Result<()> {
         for _ in 0..jobs {
             let tx = tx.clone();
@@ -95,7 +105,20 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
                         _ => None,
                     };
                     entry.error = result.as_ref().err().cloned();
-                    if tx.send((name, entry, change, result, cells)).is_err() {
+                    // Only a checkout that just landed on remote main says
+                    // anything about what's released.
+                    let since_tag = match (&result, tool.path.as_deref()) {
+                        (Ok(outcome), Some(dir))
+                            if release_hints && !matches!(outcome, Outcome::Skipped(_)) =>
+                        {
+                            releases::local_unreleased(dir)
+                        }
+                        _ => None,
+                    };
+                    if tx
+                        .send((name, entry, change, result, cells, since_tag))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -104,7 +127,10 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
         drop(tx);
 
         // Only this thread touches the state file.
-        for (name, entry, change, result, cells) in rx {
+        for (name, entry, change, result, cells, since_tag) in rx {
+            if let Some(commits) = since_tag {
+                unreleased.push((name.clone(), commits));
+            }
             state.tools.insert(name.clone(), entry);
             state.save(paths)?;
             summary.record(change, &result);
@@ -124,6 +150,10 @@ pub fn run(paths: &Paths, jobs: Option<usize>, install: bool, icons: IconStyle) 
     println!("{table}");
     print_failures(paths, &mut failures);
     eprintln!("\n{}", summary.render());
+    unreleased.sort();
+    if let Some(hint) = releases::hint(&unreleased) {
+        eprintln!("{hint}");
+    }
     Ok(failures.is_empty())
 }
 
@@ -487,11 +517,12 @@ pub(crate) fn skip_reason(repo: &git::RepoState) -> Option<String> {
 /// Fast-forward `main` to `<remote>/main`. Returns the new HEAD, or `None` when
 /// local `main` is ahead (unpushed commits), which is left alone.
 fn builtin_sync(dir: &Path, remote: &str) -> Result<Option<String>> {
-    git::run(Some(dir), &["fetch", "--quiet", remote, "main"])?;
-    let target = git::run(
-        Some(dir),
-        &["rev-parse", &format!("refs/remotes/{remote}/main")],
-    )?;
+    // Naming the tracking ref makes Git also fetch new tags on main (a bare
+    // `main` doesn't), which the release hint reads. Existing tags are kept.
+    let tracking = format!("refs/remotes/{remote}/main");
+    let refspec = format!("refs/heads/main:{tracking}");
+    git::run(Some(dir), &["fetch", "--quiet", remote, &refspec])?;
+    let target = git::run(Some(dir), &["rev-parse", &tracking])?;
 
     let head = git::head(dir)?;
     if head == target {

@@ -94,6 +94,7 @@ tup --pull             # only pull; skip installs this run
 tup --icons nerd       # use Nerd Font project icons
 tup --feature icons off # hide project icons on future runs
 tup --feature icons on  # show project icons on future runs
+tup --feature release-hints off # stop the unreleased-commits line after sync
 tup status             # check every remote in parallel, then show each tool's state
 tup status --offline   # last known state, no network
 tup releases           # which tools have commits since their newest tag
@@ -148,7 +149,7 @@ TUP_HOME=~/tup tup                  # keep everything, including tools.toml, in 
 
 - **In place.** Sync pulls and builds in the repo you registered. If you move a repo, run `tup add` in its new location.
 - **Only a clean `main`.** A repo on another branch, with uncommitted changes to tracked files, or with unpushed commits on `main` is **skipped** (●) and left exactly as it is. Untracked files don't block a sync. A `main` that has diverged from the remote is an error.
-- **Built-in pull.** Fetches `main` from the remote whose URL matches the entry, then fast-forwards. It never merges, rebases, or switches branches.
+- **Built-in pull.** Fetches `main`, and any new tags on it, from the remote whose URL matches the entry, then fast-forwards. It never merges, rebases, or switches branches.
 - **Verified.** After any pull, the repo must be clean, on `main`, and at the latest remote commit. Otherwise it's a sync error and the install doesn't run. A zero exit code isn't enough.
 - **Installs.** The install command runs when the pulled commit differs from the last successful install. A failed install keeps the previous SHA, and the next run retries it. Output goes to a log in the data directory.
 - **Pull without installing.** `tup --pull` runs no installs. `status` then shows `install pending`, and the next plain `tup` installs it.
@@ -193,7 +194,16 @@ gamma: couldn't reach git@github.com:you/gamma.git
 1 unreleased · 1 released · 1 without release tags · 1 couldn't check
 ```
 
-It reads remote `main` and the remote's tags with `git ls-remote`, picks the highest version tag (`v0.10.0` beats `v0.9.1`; `v1.0.0-rc.1` sorts below `v1.0.0`), and counts the commits between them in your local repo. Only tags that are a plain version count, so a repo whose tags are all like `nightly-2026` or `release/app/v1.4` shows `no release tags`. It never fetches or changes anything. If your local repo doesn't have remote `main` yet, run `tup` to pull it first. The command exits nonzero only when a tool couldn't be checked.
+In a terminal, `tup` reminds you after each sync, using only the tags already in your local repos, so it adds no network calls:
+
+```text
+2 pulled (5 commits) · 2 installed · 1 up to date
+beta (3), gamma (1) have unreleased commits · run tup releases
+```
+
+The built-in pull fetches new tags on `main`, but a custom pull command, or a tag pushed while your checkout is already up to date, can leave local tags behind, so treat the line as a reminder and `tup releases` as the accurate check. Timers and pipes never get it. To turn it off, run `tup --feature release-hints off` or set `release_hints = false` in `settings.toml`.
+
+`tup releases` reads remote `main` and the remote's tags with `git ls-remote`, picks the highest version tag (`v0.10.0` beats `v0.9.1`; `v1.0.0-rc.1` sorts below `v1.0.0`), and counts the commits between them in your local repo. Only tags that are a plain version count, so a repo whose tags are all like `nightly-2026` or `release/app/v1.4` shows `no release tags`. It never fetches or changes anything. If your local repo doesn't have remote `main` yet, run `tup` to pull it first. The command exits nonzero only when a tool couldn't be checked.
 
 ## Custom pull and install commands
 

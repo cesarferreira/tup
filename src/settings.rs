@@ -12,11 +12,39 @@ use crate::project::IconStyle;
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     icons: bool,
+    release_hints: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { icons: true }
+        Self {
+            icons: true,
+            release_hints: true,
+        }
+    }
+}
+
+/// A preference saved with `--feature <name> on|off`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    Icons,
+    ReleaseHints,
+}
+
+impl Feature {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "icons" => Some(Self::Icons),
+            "release-hints" => Some(Self::ReleaseHints),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Icons => "Project icons",
+            Self::ReleaseHints => "Release hints",
+        }
     }
 }
 
@@ -42,9 +70,17 @@ pub fn icon_style(path: &Path, override_style: Option<IconStyle>) -> Result<Icon
     })
 }
 
-pub fn set_icons(path: &Path, enabled: bool) -> Result<()> {
+/// Whether sync ends with a line naming tools that have untagged commits.
+pub fn release_hints(path: &Path) -> Result<bool> {
+    Ok(Settings::load(path)?.release_hints)
+}
+
+pub fn set(path: &Path, feature: Feature, enabled: bool) -> Result<()> {
     let mut settings = Settings::load(path)?;
-    settings.icons = enabled;
+    match feature {
+        Feature::Icons => settings.icons = enabled,
+        Feature::ReleaseHints => settings.release_hints = enabled,
+    }
 
     let dir = path.parent().context("settings path has no directory")?;
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -75,5 +111,20 @@ mod tests {
             IconStyle::Nerd
         ));
         assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::None));
+    }
+
+    #[test]
+    fn features_are_saved_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        assert!(release_hints(&path).unwrap());
+
+        set(&path, Feature::ReleaseHints, false).unwrap();
+        assert!(!release_hints(&path).unwrap());
+        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::Emoji));
+
+        // Settings files written before release hints existed keep the default.
+        fs::write(&path, "icons = false\n").unwrap();
+        assert!(release_hints(&path).unwrap());
     }
 }

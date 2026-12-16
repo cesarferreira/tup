@@ -14,6 +14,8 @@ mod table;
 mod tools;
 mod ui;
 
+use std::io::IsTerminal;
+
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 
@@ -35,7 +37,7 @@ struct Cli {
     #[command(flatten)]
     sync: SyncArgs,
 
-    /// Save a feature preference, e.g. `--feature icons off`
+    /// Save a feature preference: `icons` or `release-hints`, e.g. `--feature icons off`
     #[arg(
         long,
         num_args = 2,
@@ -133,13 +135,19 @@ fn main() -> Result<()> {
     let paths = Paths::resolve()?;
 
     if let Some(feature) = cli.feature {
-        let enabled = match feature.as_slice() {
-            [name, state] if name == "icons" && state == "on" => true,
-            [name, state] if name == "icons" && state == "off" => false,
-            _ => bail!("expected `--feature icons on` or `--feature icons off`"),
+        let parsed = match feature.as_slice() {
+            [name, state] => settings::Feature::parse(name).zip(match state.as_str() {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            }),
+            _ => None,
         };
-        settings::set_icons(&paths.settings_file(), enabled)?;
-        println!("Project icons {}", if enabled { "on" } else { "off" });
+        let Some((feature, enabled)) = parsed else {
+            bail!("expected `--feature <icons|release-hints> <on|off>`");
+        };
+        settings::set(&paths.settings_file(), feature, enabled)?;
+        println!("{} {}", feature.label(), if enabled { "on" } else { "off" });
         return Ok(());
     }
 
@@ -163,7 +171,10 @@ fn main() -> Result<()> {
         Command::Remove { name, remote } => remove::run(&paths, name, &remote),
         Command::Sync(args) => {
             let icons = settings::icon_style(&paths.settings_file(), args.icons)?;
-            if !sync::run(&paths, args.jobs, !args.pull, icons)? {
+            // Only for someone watching: a timer's log has no use for a reminder.
+            let release_hints =
+                std::io::stderr().is_terminal() && settings::release_hints(&paths.settings_file())?;
+            if !sync::run(&paths, args.jobs, !args.pull, icons, release_hints)? {
                 std::process::exit(1);
             }
             Ok(())

@@ -890,19 +890,35 @@ fn feature_flag_persists_icons_without_running_sync() {
     let w = World::new();
     let settings = w.home().join("settings.toml");
     let out = w.fails(&["--feature", "icons", "maybe"]);
-    assert!(out.contains("expected `--feature icons on`"), "{out}");
+    assert!(
+        out.contains("expected `--feature <icons|release-hints> <on|off>`"),
+        "{out}"
+    );
     assert!(!settings.exists());
 
     let out = w.ok(w.tmp.path(), &["--feature", "icons", "off"]);
     assert_eq!(out.trim(), "Project icons off");
-    assert_eq!(fs::read_to_string(&settings).unwrap(), "icons = false\n");
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "icons = false\nrelease_hints = true\n"
+    );
 
     let tools = "[tools.example]\nurl = \"fixture-remote\"\n";
     fs::write(w.home().join("tools.toml"), tools).unwrap();
     let out = w.ok(w.tmp.path(), &["--feature", "icons", "on"]);
     assert_eq!(out.trim(), "Project icons on");
-    assert_eq!(fs::read_to_string(&settings).unwrap(), "icons = true\n");
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "icons = true\nrelease_hints = true\n"
+    );
     assert_eq!(w.tools_toml(), tools);
+
+    let out = w.ok(w.tmp.path(), &["--feature", "release-hints", "off"]);
+    assert_eq!(out.trim(), "Release hints off");
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "icons = true\nrelease_hints = false\n"
+    );
     assert!(!w.home().join("state.toml").exists());
 }
 
@@ -1073,6 +1089,37 @@ fn releases_reports_commits_since_the_newest_tag() {
         out.contains("1 unreleased · 1 released · 1 without release tags"),
         "{out}"
     );
+}
+
+/// The hint is for someone at a terminal; a timer's log never gets it, and
+/// sync runs no extra Git commands for it.
+#[test]
+fn piped_sync_has_no_release_hint() {
+    let w = World::new();
+    let dev = w.tool_repo("pending");
+    w.ok(&dev, &["add", "--pull-only"]);
+    git(&dev, &["tag", "v0.1.0"]);
+    git(&dev, &["push", "--quiet", "origin", "v0.1.0"]);
+    w.push_commit(&dev, "unreleased");
+
+    let out = w.sync();
+    assert!(out.contains("pulled +1 commit"), "{out}");
+    assert!(!out.contains("unreleased commits"), "{out}");
+}
+
+/// The hint reads local tags, so pulling main must bring new release tags along.
+#[test]
+fn builtin_pull_fetches_new_tags_on_main() {
+    let w = World::new();
+    let dev = w.tool_repo("my-tool");
+    w.ok(&dev, &["add", "--pull-only"]);
+    w.push_commit(&dev, "release");
+    let other = w.path("elsewhere/my-tool");
+    git(&other, &["tag", "v1.0.0"]);
+    git(&other, &["push", "--quiet", "origin", "v1.0.0"]);
+
+    w.sync();
+    assert_eq!(git(&dev, &["tag", "--list"]), "v1.0.0");
 }
 
 #[test]

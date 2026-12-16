@@ -1,6 +1,7 @@
 //! `tup releases`: which tools have commits on remote `main` since their newest tag.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::thread;
 
 use anyhow::{Context, Result, bail};
@@ -160,6 +161,47 @@ fn check(tool: &Tool) -> Result<Outcome> {
     })
 }
 
+/// Commits on the local checkout since its newest version tag, read without
+/// contacting the remote. Sync calls this right after pulling, when `HEAD` is
+/// remote `main` and fetching has brought along the tags that point into it.
+/// `None` when the repo has no version tags, nothing is unreleased, or Git fails:
+/// the sync hint is best-effort and `tup releases` is the accurate check.
+pub fn local_unreleased(dir: &Path) -> Option<u64> {
+    let tags = git::run(Some(dir), &["tag", "--list"]).ok()?;
+    let tag = newest_tag(tags.lines())?;
+    let range = format!("refs/tags/{tag}..HEAD");
+    let commits: u64 = git::run(Some(dir), &["rev-list", "--count", &range])
+        .ok()?
+        .parse()
+        .ok()?;
+    (commits > 0).then_some(commits)
+}
+
+fn newest_tag<'a>(tags: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    tags.filter_map(|tag| Some((version_key(tag)?, tag)))
+        .max()
+        .map(|(_, tag)| tag)
+}
+
+/// The line sync prints under its totals, e.g.
+/// `beta (3), gamma (1) have unreleased commits · run tup releases`.
+pub fn hint(unreleased: &[(String, u64)]) -> Option<String> {
+    if unreleased.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = unreleased
+        .iter()
+        .map(|(name, n)| format!("{} {}", ui::err_name(name), ui::err_dim(format!("({n})"))))
+        .collect();
+    let verb = if unreleased.len() == 1 { "has" } else { "have" };
+    Some(format!(
+        "{} {} {}",
+        names.join(", "),
+        ui::warn(format!("{verb} unreleased commits")).for_stderr(),
+        ui::err_dim("· run tup releases")
+    ))
+}
+
 /// Remote `main` and each tag's commit (annotated tags are peeled).
 fn parse_ls_remote(listing: &str) -> (Option<String>, BTreeMap<String, String>) {
     let mut main = None;
@@ -243,6 +285,28 @@ mod tests {
         assert_eq!(
             tags,
             ["v0.9.1", "v0.10.0", "v1.0.0-rc.1", "v1.0.0", "2.1.1"]
+        );
+    }
+
+    #[test]
+    fn newest_local_tag_ignores_non_version_tags() {
+        let tags = ["v0.9.1", "nightly-2026", "v0.10.0", "v0.10.0-rc.1", "notes"];
+        assert_eq!(newest_tag(tags.into_iter()), Some("v0.10.0"));
+        assert_eq!(newest_tag(["notes", "v1"].into_iter()), None);
+    }
+
+    #[test]
+    fn hint_names_each_tool_with_its_commit_count() {
+        assert_eq!(hint(&[]), None);
+        let one = hint(&[("beta".into(), 3)]).unwrap();
+        assert_eq!(
+            console::strip_ansi_codes(&one),
+            "beta (3) has unreleased commits · run tup releases"
+        );
+        let two = hint(&[("beta".into(), 3), ("gamma".into(), 1)]).unwrap();
+        assert_eq!(
+            console::strip_ansi_codes(&two),
+            "beta (3), gamma (1) have unreleased commits · run tup releases"
         );
     }
 
