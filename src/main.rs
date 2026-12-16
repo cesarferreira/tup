@@ -37,11 +37,11 @@ struct Cli {
     #[command(flatten)]
     sync: SyncArgs,
 
-    /// Save a feature preference: `icons` or `release-hints`, e.g. `--feature icons off`
+    /// Save a preference: `icons on|off|nerd` or `release-hints on|off`, e.g. `--feature icons nerd`
     #[arg(
         long,
         num_args = 2,
-        value_names = ["FEATURE", "ON|OFF"],
+        value_names = ["FEATURE", "VALUE"],
         action = clap::ArgAction::Set,
         conflicts_with_all = ["jobs", "pull", "icons"]
     )]
@@ -135,19 +135,13 @@ fn main() -> Result<()> {
     let paths = Paths::resolve()?;
 
     if let Some(feature) = cli.feature {
-        let parsed = match feature.as_slice() {
-            [name, state] => settings::Feature::parse(name).zip(match state.as_str() {
-                "on" => Some(true),
-                "off" => Some(false),
-                _ => None,
-            }),
-            _ => None,
+        let [name, value] = feature.as_slice() else {
+            bail!(settings::FEATURE_USAGE);
         };
-        let Some((feature, enabled)) = parsed else {
-            bail!("expected `--feature <icons|release-hints> <on|off>`");
+        let Some(message) = settings::set_feature(&paths.settings_file(), name, value)? else {
+            bail!(settings::FEATURE_USAGE);
         };
-        settings::set(&paths.settings_file(), feature, enabled)?;
-        println!("{} {}", feature.label(), if enabled { "on" } else { "off" });
+        println!("{message}");
         return Ok(());
     }
 

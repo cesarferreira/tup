@@ -1,24 +1,31 @@
 use std::collections::HashSet;
+use std::fmt::Display;
 use std::fs;
 use std::path::Path;
 
 use clap::ValueEnum;
+use console::style;
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum IconStyle {
-    #[default]
     Emoji,
+    #[default]
     Nerd,
     None,
 }
 
 impl IconStyle {
-    pub fn label(self, name: &str, root: Option<&Path>) -> String {
+    /// `name` with its project icon in front. The name is styled by the caller,
+    /// so a Nerd Font glyph can keep its own color.
+    pub fn label(self, name: impl Display, root: Option<&Path>) -> String {
         let project = || root.and_then(detect).unwrap_or(&REPOSITORY);
         match self {
             Self::Emoji => format!("{} {name}", project().emoji),
-            Self::Nerd => format!("{} {name}", project().nerd),
-            Self::None => name.to_owned(),
+            Self::Nerd => {
+                let project = project();
+                format!("{} {name}", style(project.nerd).color256(project.color))
+            }
+            Self::None => name.to_string(),
         }
     }
 }
@@ -27,6 +34,9 @@ struct Project {
     markers: &'static [&'static str],
     emoji: &'static str,
     nerd: &'static str,
+    /// ANSI 256 color for the Nerd Font glyph, taken from the language's usual
+    /// color so a glyph stands apart from the name next to it.
+    color: u8,
 }
 
 impl Project {
@@ -34,49 +44,63 @@ impl Project {
         markers: &'static [&'static str],
         emoji: &'static str,
         nerd: &'static str,
+        color: u8,
     ) -> Self {
         Self {
             markers,
             emoji,
             nerd,
+            color,
         }
     }
 }
 
-const REPOSITORY: Project = Project::new(&[], "📁", "\u{f401}");
+const REPOSITORY: Project = Project::new(&[], "📁", "\u{f401}", 244);
 
 // Look for specific project manifests before generic tooling and loose files.
 // Use single-character emoji. Variation selectors can affect terminal column widths during redraws.
 // Nerd Font code points come from the upstream glyphnames.json.
 const PROJECTS: &[Project] = &[
-    Project::new(&["Cargo.toml"], "🦀", "\u{e7a8}"),
-    Project::new(&["go.mod", "go.work"], "🐹", "\u{e724}"),
+    Project::new(&["Cargo.toml"], "🦀", "\u{e7a8}", 208),
+    Project::new(&["go.mod", "go.work"], "🐹", "\u{e724}", 38),
     Project::new(
         &["AndroidManifest.xml", "app/src/main/AndroidManifest.xml"],
         "🤖",
         "\u{e70e}",
+        113,
     ),
-    Project::new(&["ProjectSettings/ProjectVersion.txt"], "🎮", "\u{e721}"),
-    Project::new(&["project.godot"], "👾", "\u{e7ee}"),
+    Project::new(
+        &["ProjectSettings/ProjectVersion.txt"],
+        "🎮",
+        "\u{e721}",
+        250,
+    ),
+    Project::new(&["project.godot"], "👾", "\u{e7ee}", 68),
     Project::new(
         &["Package.swift", "*.xcodeproj", "*.xcworkspace"],
         "🐦",
         "\u{e755}",
+        202,
     ),
-    Project::new(&["build.zig", "build.zig.zon"], "⚡", "\u{e8ef}"),
-    Project::new(&["pubspec.yaml"], "🎯", "\u{e798}"),
-    Project::new(&["mix.exs"], "💧", "\u{e7cd}"),
-    Project::new(&["gleam.toml"], "✨", "\u{e914}"),
-    Project::new(&["rebar.config"], "📞", "\u{e7b1}"),
-    Project::new(&["build.sbt"], "🔺", "\u{e737}"),
-    Project::new(&["deps.edn", "project.clj"], "🌿", "\u{e768}"),
-    Project::new(&["cabal.project", "stack.yaml", "*.cabal"], "λ", "\u{e777}"),
-    Project::new(&["dune-project", "*.opam"], "🐫", "\u{e84e}"),
-    Project::new(&["shard.yml"], "🔮", "\u{e7ac}"),
-    Project::new(&["*.nimble"], "👑", "\u{e841}"),
-    Project::new(&["composer.json"], "🐘", "\u{e73d}"),
-    Project::new(&["Gemfile", "*.gemspec"], "💎", "\u{e739}"),
-    Project::new(&["pom.xml"], "☕", "\u{e738}"),
+    Project::new(&["build.zig", "build.zig.zon"], "⚡", "\u{e8ef}", 214),
+    Project::new(&["pubspec.yaml"], "🎯", "\u{e798}", 39),
+    Project::new(&["mix.exs"], "💧", "\u{e7cd}", 97),
+    Project::new(&["gleam.toml"], "✨", "\u{e914}", 219),
+    Project::new(&["rebar.config"], "📞", "\u{e7b1}", 125),
+    Project::new(&["build.sbt"], "🔺", "\u{e737}", 160),
+    Project::new(&["deps.edn", "project.clj"], "🌿", "\u{e768}", 71),
+    Project::new(
+        &["cabal.project", "stack.yaml", "*.cabal"],
+        "λ",
+        "\u{e777}",
+        98,
+    ),
+    Project::new(&["dune-project", "*.opam"], "🐫", "\u{e84e}", 172),
+    Project::new(&["shard.yml"], "🔮", "\u{e7ac}", 250),
+    Project::new(&["*.nimble"], "👑", "\u{e841}", 220),
+    Project::new(&["composer.json"], "🐘", "\u{e73d}", 104),
+    Project::new(&["Gemfile", "*.gemspec"], "💎", "\u{e739}", 160),
+    Project::new(&["pom.xml"], "☕", "\u{e738}", 166),
     Project::new(
         &[
             "*.csproj",
@@ -88,12 +112,14 @@ const PROJECTS: &[Project] = &[
         ],
         "🟪",
         "\u{e77f}",
+        99,
     ),
-    Project::new(&["deno.json", "deno.jsonc"], "🦕", "\u{e7c0}"),
+    Project::new(&["deno.json", "deno.jsonc"], "🦕", "\u{e7c0}", 252),
     Project::new(
         &["tsconfig.json", "tsconfig.base.json", "tsconfig.app.json"],
         "🔷",
         "\u{e628}",
+        33,
     ),
     Project::new(
         &[
@@ -105,8 +131,9 @@ const PROJECTS: &[Project] = &[
         ],
         "🐍",
         "\u{e73c}",
+        221,
     ),
-    Project::new(&["package.json"], "🟨", "\u{e781}"),
+    Project::new(&["package.json"], "🟨", "\u{e781}", 220),
     Project::new(
         &[
             "settings.gradle",
@@ -116,12 +143,18 @@ const PROJECTS: &[Project] = &[
         ],
         "🧰",
         "\u{e7f2}",
+        30,
     ),
-    Project::new(&["*.kt"], "🟣", "\u{e81b}"),
-    Project::new(&["*.rockspec", ".luarc.json"], "🌙", "\u{e826}"),
-    Project::new(&["cpanfile", "Makefile.PL", "Build.PL"], "🐪", "\u{e769}"),
-    Project::new(&["JuliaProject.toml", "Project.toml"], "🟢", "\u{e80d}"),
-    Project::new(&["*.Rproj", "renv.lock"], "📊", "\u{e881}"),
+    Project::new(&["*.kt"], "🟣", "\u{e81b}", 135),
+    Project::new(&["*.rockspec", ".luarc.json"], "🌙", "\u{e826}", 25),
+    Project::new(
+        &["cpanfile", "Makefile.PL", "Build.PL"],
+        "🐪",
+        "\u{e769}",
+        67,
+    ),
+    Project::new(&["JuliaProject.toml", "Project.toml"], "🟢", "\u{e80d}", 70),
+    Project::new(&["*.Rproj", "renv.lock"], "📊", "\u{e881}", 32),
     Project::new(
         &[
             "CMakeLists.txt",
@@ -134,9 +167,15 @@ const PROJECTS: &[Project] = &[
         ],
         "🔩",
         "\u{e7a3}",
+        68,
     ),
-    Project::new(&["flake.nix", "default.nix", "shell.nix"], "🧊", "\u{e843}"),
-    Project::new(&["*.tf", "*.tf.json"], "🧱", "\u{e8bd}"),
+    Project::new(
+        &["flake.nix", "default.nix", "shell.nix"],
+        "🧊",
+        "\u{e843}",
+        110,
+    ),
+    Project::new(&["*.tf", "*.tf.json"], "🧱", "\u{e8bd}", 99),
     Project::new(
         &[
             "Dockerfile",
@@ -148,8 +187,9 @@ const PROJECTS: &[Project] = &[
         ],
         "🐳",
         "\u{e7b0}",
+        39,
     ),
-    Project::new(&["index.html"], "🌐", "\u{e736}"),
+    Project::new(&["index.html"], "🌐", "\u{e736}", 202),
     Project::new(
         &[
             "Brewfile",
@@ -161,6 +201,7 @@ const PROJECTS: &[Project] = &[
         ],
         "🔧",
         "\u{ea85}",
+        71,
     ),
 ];
 

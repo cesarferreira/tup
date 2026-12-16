@@ -40,12 +40,11 @@ pub fn row<const N: usize>(table: &mut Table, cells: [impl Display; N]) {
 
 /// Tool name cell, with its project icon when stdout is a terminal.
 pub fn tool(icons: IconStyle, name: &str, path: Option<&Path>) -> String {
-    let label = if std::io::stdout().is_terminal() {
-        icons.label(name, path)
+    if std::io::stdout().is_terminal() {
+        icons.label(ui::name(name), path)
     } else {
-        name.to_string()
-    };
-    ui::name(label).to_string()
+        ui::name(name).to_string()
+    }
 }
 
 /// Tool name cells for every registered tool, in table order.

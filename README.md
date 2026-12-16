@@ -58,7 +58,7 @@ broken-cli install failed; will retry: install command exited with code 2; log: 
 
 All tools sync in parallel. The results table is on screen from the start: a tool that is still running shows a spinner and what it is doing, including the latest line of install output, and each row fills in with which checkout moved, how many commits it gained, and any install result as soon as that tool finishes. Failures are explained under the table. The totals count pulls and installs separately, so a tool can appear in both. A pipe or timer gets the same table without colors or icons.
 
-In a terminal, every table shows project icons based on files in each registered checkout. For example, `Cargo.toml` gets 🦀, `go.mod` gets 🐹, `pyproject.toml` gets 🐍, and `tsconfig.json` gets 🔷. A repo with no recognized files gets 📁. Use `--icons nerd` with a current Nerd Font or `--icons none` for text-only names on a single run.
+In a terminal, every table shows project icons based on files in each registered checkout. They are [Nerd Font](https://www.nerdfonts.com/) glyphs drawn in each language's color, so your terminal needs a current Nerd Font: `Cargo.toml` gets the Rust logo in orange, `go.mod` the Go gopher in cyan, `tsconfig.json` the TypeScript logo in blue. A repo with no recognized files gets a grey repository glyph. Without a Nerd Font, use emoji instead (🦀, 🐹, 🔷, 📁): `--icons emoji` for one run or `tup --feature icons emoji` for good. `--icons none` shows text-only names.
 
 List what's registered on this machine:
 
@@ -91,9 +91,10 @@ tup remove my-tool    # or by name
 tup                    # sync: pull every tool, install what changed (same as `tup sync`)
 tup -j 2               # at most 2 tools at a time
 tup --pull             # only pull; skip installs this run
-tup --icons nerd       # use Nerd Font project icons
+tup --icons emoji      # use emoji project icons for this run
 tup --feature icons off # hide project icons on future runs
 tup --feature icons on  # show project icons on future runs
+tup --feature icons emoji # use emoji icons on future runs (no Nerd Font needed)
 tup --feature release-hints off # stop the unreleased-commits line after sync
 tup status             # check every remote in parallel, then show each tool's state
 tup status --offline   # last known state, no network
@@ -135,7 +136,7 @@ pull = "stax rs"                   # absent = built-in git fast-forward
 | Settings | `~/.config/tup/settings.toml` (or `$XDG_CONFIG_HOME/tup/`) |
 | State, logs | `~/.local/share/tup/` (or `$XDG_DATA_HOME/tup/`) |
 
-Project icons are on by default. To hide them in every table, run `tup --feature icons off` or set `icons = false` in `settings.toml`. An explicit `--icons` flag takes precedence for that run.
+Project icons are on by default and use Nerd Font glyphs. If your terminal has no Nerd Font, run `tup --feature icons emoji` or set `icons = "emoji"` in `settings.toml`. To hide icons, run `tup --feature icons off` or set `icons = false`. `tup --feature icons on` goes back to the Nerd Font default. An explicit `--icons` flag takes precedence for that run.
 
 On first run, `tup` moves existing tool lists, settings, state, and logs from the old `toolsync` directories, including `~/Library/Application Support/toolsync/` on macOS. It keeps any files already present at the new locations. The old `TOOLSYNC_HOME` override still works when `TUP_HOME` is unset.
 

@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - In a terminal, `tup sync` ends with a line naming tools whose `main` has commits since their newest version tag. Turn it off with `tup --feature release-hints off`.
 - The built-in pull also fetches new tags on `main`.
+- Project icons are now Nerd Font glyphs drawn in each language's color by default. Terminals without a Nerd Font can switch back with `tup --feature icons emoji` or `icons = "emoji"` in `settings.toml`.
 
 ## [0.3.0] - 2026-12-16
 

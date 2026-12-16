@@ -891,7 +891,7 @@ fn feature_flag_persists_icons_without_running_sync() {
     let settings = w.home().join("settings.toml");
     let out = w.fails(&["--feature", "icons", "maybe"]);
     assert!(
-        out.contains("expected `--feature <icons|release-hints> <on|off>`"),
+        out.contains("expected `--feature icons <on|off|nerd|emoji>`"),
         "{out}"
     );
     assert!(!settings.exists());
@@ -913,11 +913,18 @@ fn feature_flag_persists_icons_without_running_sync() {
     );
     assert_eq!(w.tools_toml(), tools);
 
+    let out = w.ok(w.tmp.path(), &["--feature", "icons", "nerd"]);
+    assert_eq!(out.trim(), "Project icons on (Nerd Font)");
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "icons = \"nerd\"\nrelease_hints = true\n"
+    );
+
     let out = w.ok(w.tmp.path(), &["--feature", "release-hints", "off"]);
     assert_eq!(out.trim(), "Release hints off");
     assert_eq!(
         fs::read_to_string(&settings).unwrap(),
-        "icons = true\nrelease_hints = false\n"
+        "icons = \"nerd\"\nrelease_hints = false\n"
     );
     assert!(!w.home().join("state.toml").exists());
 }

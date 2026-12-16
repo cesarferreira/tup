@@ -11,41 +11,82 @@ use crate::project::IconStyle;
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
-    icons: bool,
+    icons: Icons,
     release_hints: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            icons: true,
+            icons: Icons::On(true),
             release_hints: true,
         }
     }
 }
 
-/// A preference saved with `--feature <name> on|off`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Feature {
-    Icons,
-    ReleaseHints,
+/// `icons = true | false` (the default style, or none) or
+/// `icons = "emoji" | "nerd" | "none"`.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Icons {
+    On(bool),
+    Style(SavedStyle),
 }
 
-impl Feature {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "icons" => Some(Self::Icons),
-            "release-hints" => Some(Self::ReleaseHints),
-            _ => None,
-        }
-    }
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SavedStyle {
+    Emoji,
+    Nerd,
+    None,
+}
 
-    pub fn label(self) -> &'static str {
+impl Icons {
+    fn style(self) -> IconStyle {
         match self {
-            Self::Icons => "Project icons",
-            Self::ReleaseHints => "Release hints",
+            Self::Style(SavedStyle::Emoji) => IconStyle::Emoji,
+            Self::On(true) | Self::Style(SavedStyle::Nerd) => IconStyle::Nerd,
+            Self::On(false) | Self::Style(SavedStyle::None) => IconStyle::None,
         }
     }
+}
+
+pub const FEATURE_USAGE: &str =
+    "expected `--feature icons <on|off|nerd|emoji>` or `--feature release-hints <on|off>`";
+
+/// Save `--feature <name> <value>` and return the confirmation to print, or
+/// `None` when the name or value isn't recognized.
+pub fn set_feature(path: &Path, name: &str, value: &str) -> Result<Option<String>> {
+    let mut settings = Settings::load(path)?;
+    let message = match (name, value) {
+        ("icons", "on") => {
+            settings.icons = Icons::On(true);
+            "Project icons on"
+        }
+        ("icons", "nerd") => {
+            settings.icons = Icons::Style(SavedStyle::Nerd);
+            "Project icons on (Nerd Font)"
+        }
+        ("icons", "emoji") => {
+            settings.icons = Icons::Style(SavedStyle::Emoji);
+            "Project icons on (emoji)"
+        }
+        ("icons", "off") => {
+            settings.icons = Icons::On(false);
+            "Project icons off"
+        }
+        ("release-hints", "on") => {
+            settings.release_hints = true;
+            "Release hints on"
+        }
+        ("release-hints", "off") => {
+            settings.release_hints = false;
+            "Release hints off"
+        }
+        _ => return Ok(None),
+    };
+    settings.save(path)?;
+    Ok(Some(message.into()))
 }
 
 impl Settings {
@@ -57,41 +98,31 @@ impl Settings {
         };
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
+
+    fn save(&self, path: &Path) -> Result<()> {
+        let dir = path.parent().context("settings path has no directory")?;
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        // A unique temporary file keeps concurrent toggles and readers independent.
+        let mut tmp = NamedTempFile::new_in(dir)
+            .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
+        tmp.write_all(toml::to_string_pretty(self)?.as_bytes())
+            .with_context(|| format!("writing {}", tmp.path().display()))?;
+        tmp.persist(path)
+            .with_context(|| format!("saving {}", path.display()))?;
+        Ok(())
+    }
 }
 
 pub fn icon_style(path: &Path, override_style: Option<IconStyle>) -> Result<IconStyle> {
     if let Some(style) = override_style {
         return Ok(style);
     }
-    Ok(if Settings::load(path)?.icons {
-        IconStyle::default()
-    } else {
-        IconStyle::None
-    })
+    Ok(Settings::load(path)?.icons.style())
 }
 
 /// Whether sync ends with a line naming tools that have untagged commits.
 pub fn release_hints(path: &Path) -> Result<bool> {
     Ok(Settings::load(path)?.release_hints)
-}
-
-pub fn set(path: &Path, feature: Feature, enabled: bool) -> Result<()> {
-    let mut settings = Settings::load(path)?;
-    match feature {
-        Feature::Icons => settings.icons = enabled,
-        Feature::ReleaseHints => settings.release_hints = enabled,
-    }
-
-    let dir = path.parent().context("settings path has no directory")?;
-    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    // A unique temporary file keeps concurrent toggles and readers independent.
-    let mut tmp = NamedTempFile::new_in(dir)
-        .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
-    tmp.write_all(toml::to_string_pretty(&settings)?.as_bytes())
-        .with_context(|| format!("writing {}", tmp.path().display()))?;
-    tmp.persist(path)
-        .with_context(|| format!("saving {}", path.display()))?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -102,7 +133,7 @@ mod tests {
     fn explicit_icon_style_takes_precedence_over_settings() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::Emoji));
+        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::Nerd));
 
         fs::write(&path, "icons = false\n").unwrap();
         assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::None));
@@ -114,14 +145,44 @@ mod tests {
     }
 
     #[test]
+    fn icon_styles_are_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        assert_eq!(
+            set_feature(&path, "icons", "nerd").unwrap().as_deref(),
+            Some("Project icons on (Nerd Font)")
+        );
+        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::Nerd));
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("icons = \"nerd\"")
+        );
+
+        assert_eq!(
+            set_feature(&path, "icons", "emoji").unwrap().as_deref(),
+            Some("Project icons on (emoji)")
+        );
+        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::Emoji));
+        // `on` means the default style, as `icons = true` files always did.
+        set_feature(&path, "icons", "on").unwrap().unwrap();
+        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::Nerd));
+        assert_eq!(set_feature(&path, "icons", "maybe").unwrap(), None);
+        assert_eq!(set_feature(&path, "release-hints", "nerd").unwrap(), None);
+
+        fs::write(&path, "icons = \"none\"\n").unwrap();
+        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::None));
+    }
+
+    #[test]
     fn features_are_saved_independently() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         assert!(release_hints(&path).unwrap());
 
-        set(&path, Feature::ReleaseHints, false).unwrap();
+        set_feature(&path, "release-hints", "off").unwrap().unwrap();
         assert!(!release_hints(&path).unwrap());
-        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::Emoji));
+        assert!(matches!(icon_style(&path, None).unwrap(), IconStyle::Nerd));
 
         // Settings files written before release hints existed keep the default.
         fs::write(&path, "icons = false\n").unwrap();
