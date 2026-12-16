@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### ⚡ Performance
+
+- Skip unused Git ahead/behind counts during status and sync.
+- Close the live table without waiting for the next spinner frame.
+- Wait directly for installs when the live table is hidden.
+
 ## [0.2.6] - 2026-12-11
 
 ### 🚀 Features

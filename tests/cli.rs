@@ -1031,6 +1031,7 @@ fn up_to_date_sync_runs_few_git_processes() {
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("up to date"), "{}", text(&out));
     let calls = fs::read_to_string(&log).unwrap();
+    assert!(calls.contains("--no-ahead-behind"), "git calls:\n{calls}");
     // status, remote -v, ls-remote.
     assert_eq!(calls.lines().count(), 3, "git calls:\n{calls}");
 }

@@ -592,6 +592,9 @@ fn install(paths: &Paths, name: &str, dir: &Path, cmd: &str, row: &Row) -> Resul
     // Mirror the latest log line on the tool's row while the command runs.
     let mut shown = String::new();
     let status = loop {
+        if !row.is_live() {
+            break child.wait()?;
+        }
         if let Some(status) = child.try_wait()? {
             break status;
         }

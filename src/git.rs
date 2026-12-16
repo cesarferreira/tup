@@ -102,6 +102,7 @@ pub fn repo_state(dir: &Path) -> Result<RepoState> {
             "status",
             "--porcelain=v2",
             "--branch",
+            "--no-ahead-behind",
             "--untracked-files=no",
         ],
     )?;

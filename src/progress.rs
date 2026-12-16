@@ -25,6 +25,7 @@ pub struct Board {
 }
 
 struct Shared {
+    live: bool,
     header: Vec<String>,
     rows: Mutex<Vec<Line>>,
     stop: AtomicBool,
@@ -48,6 +49,7 @@ impl Board {
     /// `tools` are the first-column cells, in the order the final table uses.
     pub fn new<const N: usize>(header: [&str; N], tools: Vec<String>) -> (Self, Vec<Row>) {
         let shared = Arc::new(Shared {
+            live: std::io::stdout().is_terminal() && std::io::stderr().is_terminal(),
             header: header.map(String::from).to_vec(),
             rows: Mutex::new(
                 tools
@@ -70,8 +72,7 @@ impl Board {
                 index,
             })
             .collect();
-        let live = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
-        let painter = live.then(|| {
+        let painter = shared.live.then(|| {
             let shared = Arc::clone(&shared);
             thread::spawn(move || paint(&shared))
         });
@@ -86,6 +87,7 @@ impl Board {
     fn stop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         if let Some(painter) = self.painter.take() {
+            painter.thread().unpark();
             let _ = painter.join();
         }
     }
@@ -98,6 +100,10 @@ impl Drop for Board {
 }
 
 impl Row {
+    pub fn is_live(&self) -> bool {
+        self.shared.live
+    }
+
     /// Show what this tool is doing right now.
     pub fn stage(&self, msg: impl Into<String>) {
         let msg = strip_ansi_codes(&msg.into()).into_owned();
@@ -166,7 +172,7 @@ fn paint(shared: &Shared) {
             return;
         }
         frame += 1;
-        thread::sleep(TICK);
+        thread::park_timeout(TICK);
     }
 }
 
