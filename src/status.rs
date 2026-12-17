@@ -9,16 +9,22 @@ use crate::progress::Board;
 
 const HEADER: [&str; 6] = ["Tool", "Main", "Local", "Installed", "Checked", "Status"];
 use crate::project::IconStyle;
-use crate::state::{ErrorKind, State, ToolError, ToolState, ago, now};
+use crate::state::{ErrorKind, State, ToolError, ToolState, ago, hidden_note, now, take_quiet};
 use crate::sync::{acquire_lock, short, skip_reason};
 use crate::table;
 use crate::tools::{Tool, ToolList};
 use crate::ui;
 
 /// Print this machine's state. Unless `offline`, first reads remote `main` for
-/// every tool in parallel; local files only otherwise.
-pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
-    let list = ToolList::load(paths)?;
+/// every tool in parallel; local files only otherwise. With `hide_after_days`,
+/// tools that were left settled on a commit older than that are not checked or shown.
+pub fn run(
+    paths: &Paths,
+    offline: bool,
+    icons: IconStyle,
+    hide_after_days: Option<u64>,
+) -> Result<()> {
+    let mut list = ToolList::load(paths)?;
     let names: BTreeSet<String> = list.tools.keys().cloned().collect();
     if names.is_empty() && !paths.state_file().exists() {
         println!(
@@ -37,6 +43,7 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
     };
     let mut state = State::load(paths)?;
     let now = now();
+    let quiet = take_quiet(&mut list, &state, hide_after_days, now);
     let mut unreachable = BTreeMap::new();
     let mut local_skips = BTreeMap::new();
     if !offline && !list.tools.is_empty() {
@@ -102,7 +109,7 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
     let mut table = table::new(HEADER);
     let mut details = Vec::new();
     let mut pending = false;
-    for name in names {
+    for name in names.into_iter().filter(|name| !quiet.contains(*name)) {
         let tool = list.tools.get(name);
         let st = state.tools.get(name).unwrap_or(&empty);
         let (label, tone) = describe(tool, st, local_skips.get(name).map(String::as_str));
@@ -135,7 +142,12 @@ pub fn run(paths: &Paths, offline: bool, icons: IconStyle) -> Result<()> {
             ));
         }
     }
-    println!("{table}");
+    if table.row_count() > 0 {
+        println!("{table}");
+    }
+    if let Some(note) = hide_after_days.and_then(|days| hidden_note(quiet.len(), days)) {
+        println!("{}", ui::dim(note));
+    }
 
     if !details.is_empty() {
         println!();

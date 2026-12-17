@@ -1192,3 +1192,100 @@ fn every_command_prints_a_bordered_table() {
         "{stdout}"
     );
 }
+
+#[test]
+fn quiet_tools_are_skipped_unless_all() {
+    let w = World::new();
+    let old = w.tool_repo("old-tool");
+    let fresh = w.tool_repo("fresh-tool");
+    // Rewrite old-tool's only commit to 30 days ago.
+    let month_ago = format!(
+        "@{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 30 * 86400
+    );
+    let out = isolate_git(
+        Command::new("git")
+            .args([
+                "commit",
+                "--quiet",
+                "--amend",
+                "--no-edit",
+                "--reset-author",
+            ])
+            .current_dir(&old)
+            .env("GIT_COMMITTER_DATE", &month_ago)
+            .env("GIT_AUTHOR_DATE", &month_ago),
+    )
+    .output()
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    git(&old, &["push", "--quiet", "--force", "origin", "main"]);
+    w.ok(&old, &["add", "-y"]);
+    w.ok(&fresh, &["add", "-y"]);
+
+    // The first sync installs it and records how old its commit is.
+    let out = w.sync();
+    assert!(out.contains("old-tool installed"), "{out}");
+    assert!(!out.contains("skipped;"), "{out}");
+
+    // From then on it's quiet: not synced, checked, or shown.
+    let note = "1 tool with no commits in 6 days skipped; --all includes them";
+    let out = w.sync();
+    assert!(!out.contains("old-tool"), "{out}");
+    assert!(out.contains("fresh-tool up to date"), "{out}");
+    assert!(out.contains(note), "{out}");
+    for args in [&["status"][..], &["status", "--offline"][..]] {
+        let out = w.ok(w.tmp.path(), args);
+        assert!(!out.contains("old-tool"), "{args:?}: {out}");
+        assert!(out.contains(note), "{args:?}: {out}");
+    }
+
+    // A commit pushed from elsewhere isn't pulled until --all.
+    let before = w.head(&old);
+    let v2 = w.push_commit(&old, "v2");
+    let out = w.sync();
+    assert!(!out.contains("old-tool"), "{out}");
+    assert_eq!(w.head(&old), before);
+    let out = w.ok(w.tmp.path(), &["--all"]);
+    assert!(out.contains("old-tool pulled +1 commit"), "{out}");
+    assert!(!out.contains("skipped;"), "{out}");
+    assert_eq!(w.head(&old), v2);
+
+    // v2 is new, so the tool is no longer quiet.
+    assert!(w.sync().contains("old-tool up to date"));
+
+    // Make it quiet again with an old local commit; --force and -a still include it.
+    let out = isolate_git(
+        Command::new("git")
+            .args(["commit", "--quiet", "--allow-empty", "-m", "old"])
+            .current_dir(&old)
+            .env("GIT_COMMITTER_DATE", &month_ago),
+    )
+    .output()
+    .unwrap();
+    assert!(out.status.success());
+    git(&old, &["push", "--quiet", "origin", "main"]);
+    // Local main moved since the last sync, so it is synced once more.
+    assert!(w.sync().contains("old-tool installed"));
+    assert!(!w.sync().contains("old-tool"));
+    for args in [
+        &["-a"][..],
+        &["sync", "--force"][..],
+        &["status", "--all"][..],
+    ] {
+        let out = w.ok(w.tmp.path(), args);
+        assert!(out.contains("old-tool"), "{args:?}: {out}");
+    }
+
+    // A setting of 0 turns skipping off.
+    fs::write(w.home().join("settings.toml"), "hide_after_days = 0\n").unwrap();
+    assert!(w.sync().contains("old-tool up to date"));
+}

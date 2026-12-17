@@ -91,6 +91,7 @@ tup remove my-tool    # or by name
 tup                    # sync: pull every tool, install what changed (same as `tup sync`)
 tup -j 2               # at most 2 tools at a time
 tup --pull             # only pull; skip installs this run
+tup --all              # also sync quiet tools (no commits in 6 days)
 tup --icons emoji      # use emoji project icons for this run
 tup --feature icons off # hide project icons on future runs
 tup --feature icons on  # show project icons on future runs
@@ -98,6 +99,7 @@ tup --feature icons emoji # use emoji icons on future runs (no Nerd Font needed)
 tup --feature release-hints off # stop the unreleased-commits line after sync
 tup status             # check every remote in parallel, then show each tool's state
 tup status --offline   # last known state, no network
+tup status --all       # also check quiet tools
 tup releases           # which tools have commits since their newest tag
 tup ls                 # list registered tools and how each one syncs (also `tup list`)
 tup config             # where the tool list and data live
@@ -135,6 +137,13 @@ pull = "stax rs"                   # absent = built-in git fast-forward
 | Tool list | `~/.config/tup/tools.toml` (or `$XDG_CONFIG_HOME/tup/`) |
 | Settings | `~/.config/tup/settings.toml` (or `$XDG_CONFIG_HOME/tup/`) |
 | State, logs | `~/.local/share/tup/` (or `$XDG_DATA_HOME/tup/`) |
+
+Quiet tools are skipped by default. A tool is quiet when its last sync left it clean, installed, and level with remote main on a commit more than 6 days old. `tup` and `tup status` don't touch quiet tools at all: no fetch, no install, no row. A line under the table says how many they skipped. Local commits on `main` wake a tool up. A commit pushed from another machine doesn't, so run `tup --all` (`-a`) now and then to pick those up. Set `hide_after_days` in `settings.toml` to change the window (`0` syncs everything every time):
+
+```toml
+# settings.toml
+hide_after_days = 14
+```
 
 Project icons are on by default and use Nerd Font glyphs. If your terminal has no Nerd Font, run `tup --feature icons emoji` or set `icons = "emoji"` in `settings.toml`. To hide icons, run `tup --feature icons off` or set `icons = false`. `tup --feature icons on` goes back to the Nerd Font default. An explicit `--icons` flag takes precedence for that run.
 

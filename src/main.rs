@@ -43,7 +43,7 @@ struct Cli {
         num_args = 2,
         value_names = ["FEATURE", "VALUE"],
         action = clap::ArgAction::Set,
-        conflicts_with_all = ["jobs", "pull", "icons"]
+        conflicts_with_all = ["jobs", "pull", "icons", "all"]
     )]
     feature: Option<Vec<String>>,
 }
@@ -59,6 +59,9 @@ struct SyncArgs {
     /// Override project icons for this run
     #[arg(long, value_enum)]
     icons: Option<IconStyle>,
+    /// Include quiet tools (settled, no recent commits) that are skipped by default
+    #[arg(short, long, alias = "force")]
+    all: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -108,6 +111,9 @@ enum Command {
         /// Override project icons for this run
         #[arg(long, value_enum)]
         icons: Option<IconStyle>,
+        /// Include quiet tools (settled, no recent commits) that are skipped by default
+        #[arg(short, long, alias = "force")]
+        all: bool,
     },
     /// List the registered tools and how each one syncs
     #[command(visible_alias = "list")]
@@ -168,14 +174,20 @@ fn main() -> Result<()> {
             // Only for someone watching: a timer's log has no use for a reminder.
             let release_hints =
                 std::io::stderr().is_terminal() && settings::release_hints(&paths.settings_file())?;
-            if !sync::run(&paths, args.jobs, !args.pull, icons, release_hints)? {
+            let hide = settings::hide_after_days(&paths.settings_file(), args.all)?;
+            if !sync::run(&paths, args.jobs, !args.pull, icons, release_hints, hide)? {
                 std::process::exit(1);
             }
             Ok(())
         }
-        Command::Status { offline, icons } => {
+        Command::Status {
+            offline,
+            icons,
+            all,
+        } => {
             let icons = settings::icon_style(&paths.settings_file(), icons)?;
-            status::run(&paths, offline, icons)
+            let hide = settings::hide_after_days(&paths.settings_file(), all)?;
+            status::run(&paths, offline, icons, hide)
         }
         Command::Ls { icons } => {
             let icons = settings::icon_style(&paths.settings_file(), icons)?;

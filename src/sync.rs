@@ -16,7 +16,9 @@ use crate::progress::{Board, Row};
 const HEADER: [&str; 4] = ["Tool", "Result", "Commit", "Time"];
 use crate::project::IconStyle;
 use crate::releases;
-use crate::state::{ErrorKind, State, ToolError, ToolState, now};
+use crate::state::{
+    CommitTime, ErrorKind, State, ToolError, ToolState, hidden_note, now, take_quiet,
+};
 use crate::table;
 use crate::tools::{LEGACY_INSTALL, Tool, ToolList, detect_install};
 use crate::ui;
@@ -24,17 +26,19 @@ use crate::ui;
 /// Returns `false` when any tool failed; the failures are already reported.
 /// With `install` false, tools are only pulled.
 /// With `release_hints`, ends with a line naming tools whose `main` has commits
-/// since their newest local version tag.
+/// since their newest local version tag. With `hide_after_days`, tools that
+/// were left settled on a commit older than that are not synced at all.
 pub fn run(
     paths: &Paths,
     jobs: Option<usize>,
     install: bool,
     icons: IconStyle,
     release_hints: bool,
+    hide_after_days: Option<u64>,
 ) -> Result<bool> {
     let _lock = acquire_lock(paths)?;
 
-    let list = ToolList::load(paths)?;
+    let mut list = ToolList::load(paths)?;
     let mut state = State::load(paths)?;
 
     if list.tools.is_empty() {
@@ -42,6 +46,14 @@ pub fn run(
             "No tools registered. Run {} inside a repo.",
             ui::cmd("tup add")
         );
+        return Ok(true);
+    }
+    let hidden = take_quiet(&mut list, &state, hide_after_days, now()).len();
+    let note = hide_after_days.and_then(|days| hidden_note(hidden, days));
+    if list.tools.is_empty() {
+        if let Some(note) = note {
+            println!("{}", ui::dim(note));
+        }
         return Ok(true);
     }
 
@@ -148,6 +160,9 @@ pub fn run(
         table.add_row(cells);
     }
     println!("{table}");
+    if let Some(note) = note {
+        println!("{}", ui::dim(note));
+    }
     print_failures(paths, &mut failures);
     eprintln!("\n{}", summary.render());
     unreleased.sort();
@@ -476,6 +491,20 @@ fn sync_tool(
     // Keep the pull result even if the subsequent install fails.
     *change = CheckoutChange::between(dir, repo.head.as_deref(), &head);
     entry.checkout = Some(head.clone());
+    if entry
+        .checkout_commit
+        .as_ref()
+        .is_none_or(|commit| commit.sha != head)
+    {
+        // Only for display, so a failure just leaves the tool visible.
+        entry.checkout_commit = git::run(Some(dir), &["log", "-1", "--format=%ct", &head])
+            .ok()
+            .and_then(|at| at.parse().ok())
+            .map(|at| CommitTime {
+                sha: head.clone(),
+                at,
+            });
+    }
 
     let Some(install_cmd) = tool.install.as_deref() else {
         return Ok(Outcome::PullOnly);

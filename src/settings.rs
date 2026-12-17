@@ -13,6 +13,9 @@ use crate::project::IconStyle;
 struct Settings {
     icons: Icons,
     release_hints: bool,
+    /// Days without a commit after which a settled tool is skipped; 0 syncs all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hide_after_days: Option<u64>,
 }
 
 impl Default for Settings {
@@ -20,6 +23,7 @@ impl Default for Settings {
         Self {
             icons: Icons::On(true),
             release_hints: true,
+            hide_after_days: None,
         }
     }
 }
@@ -89,6 +93,8 @@ pub fn set_feature(path: &Path, name: &str, value: &str) -> Result<Option<String
     Ok(Some(message.into()))
 }
 
+pub const DEFAULT_HIDE_AFTER_DAYS: u64 = 6;
+
 impl Settings {
     fn load(path: &Path) -> Result<Self> {
         let text = match fs::read_to_string(path) {
@@ -123,6 +129,18 @@ pub fn icon_style(path: &Path, override_style: Option<IconStyle>) -> Result<Icon
 /// Whether sync ends with a line naming tools that have untagged commits.
 pub fn release_hints(path: &Path) -> Result<bool> {
     Ok(Settings::load(path)?.release_hints)
+}
+
+/// How many days without a commit make a settled tool quiet. `None` when
+/// skipping is off, either by `--all` or by `hide_after_days = 0`.
+pub fn hide_after_days(path: &Path, all: bool) -> Result<Option<u64>> {
+    if all {
+        return Ok(None);
+    }
+    let days = Settings::load(path)?
+        .hide_after_days
+        .unwrap_or(DEFAULT_HIDE_AFTER_DAYS);
+    Ok((days > 0).then_some(days))
 }
 
 #[cfg(test)]
@@ -187,5 +205,21 @@ mod tests {
         // Settings files written before release hints existed keep the default.
         fs::write(&path, "icons = false\n").unwrap();
         assert!(release_hints(&path).unwrap());
+    }
+
+    #[test]
+    fn skips_quiet_tools_after_six_days_unless_all_or_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        assert_eq!(hide_after_days(&path, false).unwrap(), Some(6));
+        assert_eq!(hide_after_days(&path, true).unwrap(), None);
+
+        fs::write(&path, "hide_after_days = 30\n").unwrap();
+        assert_eq!(hide_after_days(&path, false).unwrap(), Some(30));
+        set_feature(&path, "icons", "off").unwrap().unwrap();
+        assert_eq!(hide_after_days(&path, false).unwrap(), Some(30));
+
+        fs::write(&path, "hide_after_days = 0\n").unwrap();
+        assert_eq!(hide_after_days(&path, false).unwrap(), None);
     }
 }

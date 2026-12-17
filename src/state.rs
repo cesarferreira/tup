@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::paths::Paths;
+use crate::tools::{Tool, ToolList};
 
 /// Per-machine record of what was observed and installed. Never shared.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -30,6 +31,80 @@ pub struct ToolState {
     /// Why the last sync left the repo alone (another branch, local changes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+    /// Commit time of `checkout`, cached so an up-to-date sync needs no extra git call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_commit: Option<CommitTime>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommitTime {
+    pub sha: String,
+    /// Committer date, Unix time.
+    pub at: u64,
+}
+
+impl ToolState {
+    /// True when the current checkout's commit is older than `days`.
+    pub fn quiet_for(&self, days: u64, now: u64) -> bool {
+        match (&self.checkout, &self.checkout_commit) {
+            (Some(sha), Some(commit)) if *sha == commit.sha => {
+                now.saturating_sub(commit.at) > days * 86400
+            }
+            _ => false,
+        }
+    }
+
+    /// Settled and old: the last run left `tool` clean, installed and level with
+    /// remote main, on a commit older than `days`, and local main hasn't moved since.
+    /// Reads no more than one small file, so it is cheap to ask before syncing.
+    fn quiet(&self, tool: &Tool, days: u64, now: u64) -> bool {
+        self.error.is_none()
+            && self.skipped.is_none()
+            && self.remote_main == self.checkout
+            && (tool.install.is_none() || self.installed == self.checkout)
+            && self.quiet_for(days, now)
+            && tool.path.as_deref().is_some_and(|dir| {
+                // A packed or worktree ref can't be read this way; trust the last run.
+                match fs::read_to_string(dir.join(".git/refs/heads/main")) {
+                    Ok(sha) => Some(sha.trim()) == self.checkout.as_deref(),
+                    Err(_) => dir.exists(),
+                }
+            })
+    }
+}
+
+/// Remove quiet tools from `list` so nothing touches them, and return their names.
+/// `days` of `None` keeps every tool.
+pub fn take_quiet(
+    list: &mut ToolList,
+    state: &State,
+    days: Option<u64>,
+    now: u64,
+) -> BTreeSet<String> {
+    let Some(days) = days else {
+        return BTreeSet::new();
+    };
+    let quiet: BTreeSet<String> = list
+        .tools
+        .iter()
+        .filter(|(name, tool)| {
+            state
+                .tools
+                .get(*name)
+                .is_some_and(|st| st.quiet(tool, days, now))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    list.tools.retain(|name, _| !quiet.contains(name));
+    quiet
+}
+
+/// The line under a table that says how many quiet tools it left out.
+pub fn hidden_note(hidden: usize, days: u64) -> Option<String> {
+    (hidden > 0).then(|| {
+        let noun = if hidden == 1 { "tool" } else { "tools" };
+        format!("{hidden} {noun} with no commits in {days} days skipped; --all includes them")
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +184,25 @@ pub fn ago(ts: Option<u64>, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_only_when_the_cached_commit_is_the_checkout_and_old() {
+        let day = 86400;
+        let mut st = ToolState {
+            checkout: Some("abc".into()),
+            checkout_commit: Some(CommitTime {
+                sha: "abc".into(),
+                at: 0,
+            }),
+            ..Default::default()
+        };
+        assert!(st.quiet_for(7, 8 * day));
+        assert!(!st.quiet_for(7, 6 * day));
+        st.checkout = Some("def".into());
+        assert!(!st.quiet_for(7, 8 * day));
+        st.checkout_commit = None;
+        assert!(!st.quiet_for(7, 8 * day));
+    }
 
     #[test]
     fn formats_ages() {
